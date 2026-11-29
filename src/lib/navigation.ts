@@ -27,11 +27,14 @@ export type RouteState = {
   authorId?: string;
   conceptFolderId?: string | null;
   conceptId?: string;
+  reviewSessionId?: string;
   questionId?: string | null;
   originView?: AppView;
   originDeckId?: string | null;
+  originGroupId?: string;
   originQuickView?: LibraryQuickView;
   originConceptFolderId?: string | null;
+  originReviewSessionId?: string;
 };
 
 const VALID_VIEWS = new Set<AppView>([
@@ -65,6 +68,7 @@ const ORIGIN_VIEWS = new Set<AppView>([
   "archived",
   "catalog",
   "history",
+  "review",
 ]);
 
 function normalizeIdParam(raw: string | null): string | undefined {
@@ -96,7 +100,8 @@ export function parseRouteFromSearch(search: string, coldLoad = false): RouteSta
     return { view: "today" };
   }
   if (rawView === "review") {
-    return { view: "review" };
+    const reviewSessionId = normalizeIdParam(params.get("session"));
+    return { view: "review", ...(reviewSessionId ? { reviewSessionId } : {}) };
   }
   if (rawView === "catalog") {
     const authorId = normalizeIdParam(params.get("author"));
@@ -150,17 +155,24 @@ export function parseRouteFromSearch(search: string, coldLoad = false): RouteSta
       originView === "library" && rawQuick && VALID_QUICK_VIEWS.has(rawQuick)
         ? rawQuick
         : undefined;
+    const originGroupId = typeof originDeckId === "string" && !originQuickView
+      ? normalizeIdParam(params.get("group"))
+      : undefined;
     const originConceptFolderId =
       originView === "concepts"
         ? normalizeIdParam(params.get("folder"))
         : undefined;
+    const originReviewSessionId =
+      originView === "review" ? normalizeIdParam(params.get("session")) : undefined;
     return {
       view: "question",
       questionId,
       originView,
       ...(originDeckId !== undefined ? { originDeckId } : {}),
+      ...(originGroupId ? { originGroupId } : {}),
       ...(originQuickView ? { originQuickView } : {}),
       ...(originConceptFolderId ? { originConceptFolderId } : {}),
+      ...(originReviewSessionId ? { originReviewSessionId } : {}),
     };
   }
   return { view: rawView };
@@ -186,14 +198,23 @@ export function buildSearchFromRoute(state: RouteState): string {
       if (originView === "concepts" && state.originConceptFolderId?.trim()) {
         params.set("folder", state.originConceptFolderId.trim());
       }
+      if (originView === "review" && state.originReviewSessionId?.trim()) {
+        params.set("session", state.originReviewSessionId.trim());
+      }
     } else if (state.originQuickView) {
       params.set("quick", state.originQuickView);
     } else if (state.originDeckId !== undefined) {
       params.set("deck", state.originDeckId === null ? "unfiled" : state.originDeckId);
+      if (state.originDeckId && state.originGroupId?.trim()) {
+        params.set("group", state.originGroupId.trim());
+      }
     }
     return `?${params.toString()}`;
   }
   params.set("view", state.view);
+  if (state.view === "review" && state.reviewSessionId?.trim()) {
+    params.set("session", state.reviewSessionId.trim());
+  }
   if (state.view === "catalog" && state.authorId?.trim()) {
     params.set("author", state.authorId.trim());
   }

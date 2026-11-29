@@ -8,9 +8,9 @@ import {
   ChevronRight,
   Flame,
   Folder,
-  Plus,
   PenLine,
   Rss,
+  Search,
   Sprout,
 } from "lucide-react";
 import type { QuestionView, Workspace } from "@/lib/types";
@@ -59,10 +59,11 @@ export function Activity({
 
 export function Dashboard({
   data,
+  hidden,
   onReview,
   onPractice,
   onDeck,
-  onImport,
+  onSearch,
   onCatalog,
   onSeed,
   onLibrary,
@@ -72,10 +73,11 @@ export function Dashboard({
   onApplyAllUpdates,
 }: {
   data: Workspace;
+  hidden: boolean;
   onReview: () => void;
   onPractice: (question: QuestionView) => void;
   onDeck: (id: string | null) => void;
-  onImport: () => void;
+  onSearch: () => void;
   onCatalog: () => void;
   onSeed: () => void;
   onLibrary: () => void;
@@ -198,7 +200,7 @@ export function Dashboard({
   });
   const weekTotal = days.reduce((sum, day) => sum + day.count, 0);
   return (
-    <div className="page dashboard-page notebook-dashboard">
+    <div className="page dashboard-page notebook-dashboard" hidden={hidden}>
       <div className="page-heading">
         <div>
           <p className="notebook-date">
@@ -214,8 +216,8 @@ export function Dashboard({
             <Sprout size={27} strokeWidth={1.4} />
           </h1>
         </div>
-        <Button variant="outline" onClick={onImport}>
-          <Plus size={16} /> 导入面试题
+        <Button variant="outline" className="dashboard-search" onClick={onSearch} aria-haspopup="dialog">
+          <Search size={16} /> 全局搜索 <kbd aria-hidden="true">Ctrl K</kbd>
         </Button>
       </div>
       <section className="mobile-today-strip" aria-label="今日进度">
@@ -428,24 +430,16 @@ export function Dashboard({
                           ? remainingNew === 0 && data.stats.new > 0
                             ? "今日新题上限已学完，暂无到期复习题；可去我的资料自由练习。"
                             : "今日到期复习已全部完成，明天按遗忘曲线继续巩固。"
-                          : "导入 Markdown / txt 笔记，或先载入示例资料开始记忆。"}
+                          : "到我的资料添加面试题，或先载入示例资料开始记忆。"}
                     </p>
                     <div className="empty-focus-actions">
-                      <Button
-                        onClick={
-                          missing
-                            ? onInbox
-                            : data.stats.total
-                              ? onLibrary
-                              : onImport
-                        }
-                      >
-                        {missing ? <PenLine size={15} /> : <Plus size={15} />}{" "}
+                      <Button onClick={missing ? onInbox : onLibrary}>
+                        {missing ? <PenLine size={15} /> : <BookOpen size={15} />}{" "}
                         {missing
                           ? "去补答案"
                           : data.stats.total
                             ? "去我的资料练习"
-                            : "导入题目"}
+                            : "打开我的资料"}
                       </Button>
                       {!data.stats.total && (
                         <button className="text-button" onClick={onSeed}>
@@ -549,10 +543,9 @@ export function Dashboard({
             ) : (
               <button
                 className="empty-deck-link"
-                onClick={data.stats.total ? () => onDeck(null) : onImport}
+                onClick={onLibrary}
               >
-                <Plus size={18} />{" "}
-                {data.stats.total ? `打开${ROOT_FOLDER_LABEL}` : "导入资料或新建文件夹"}
+                <Folder size={18} /> 打开{ROOT_FOLDER_LABEL}
               </button>
             )}
           </section>

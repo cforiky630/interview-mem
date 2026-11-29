@@ -17,17 +17,16 @@ import {
   Check,
   CheckSquare,
   ChevronDown,
-  ChevronRight,
   Folder,
   FolderInput,
   FolderMinus,
   FolderOpen,
   FolderPlus,
-  Home,
   Loader2,
   PenLine,
   PencilLine,
   Plus,
+  RotateCcw,
   Search,
   Sparkles,
   Square,
@@ -50,7 +49,9 @@ import {
   MAX_CONCEPT_DEFINITION_LENGTH,
   MAX_CONCEPT_TERM_LENGTH,
   buildConceptFolderIndex,
+  buildConceptMatcherPattern,
   buildConceptSources,
+  findConceptMatchesInText,
   findMatchingConcept,
   normalizeConceptKey,
   parseConceptAliasesInput,
@@ -86,6 +87,8 @@ import {
 } from "./concept-folder-dialogs";
 import { ActionMenu } from "./ui/action-menu";
 import { Button } from "./ui/button";
+import { Dialog } from "./ui/dialog";
+import { FolderBreadcrumbs } from "./folder-breadcrumbs";
 import { useDiscretePresence } from "./use-discrete-presence";
 import "./concepts.css";
 
@@ -804,6 +807,7 @@ const ConceptDisplayRow = memo(function ConceptDisplayRow({
   onStartEdit,
   onOpenMove,
   onOpenQuestion,
+  onFindMentions,
   onOpenFolder,
   onStartConfirmDelete,
   onConfirmDelete,
@@ -827,6 +831,7 @@ const ConceptDisplayRow = memo(function ConceptDisplayRow({
   onStartEdit: (concept: ConceptView) => void;
   onOpenMove: (concept: ConceptView) => void;
   onOpenQuestion: (q: QuestionView) => void;
+  onFindMentions: (conceptId: string) => void;
   onOpenFolder: (folderId: string | null) => void;
   onStartConfirmDelete: (id: string) => void;
   onConfirmDelete: (concept: ConceptView) => void;
@@ -999,6 +1004,16 @@ const ConceptDisplayRow = memo(function ConceptDisplayRow({
                 <span>来源题</span>
               </button>
             )}
+            <button
+              type="button"
+              className="concept-action-btn"
+              title="查找提及此概念的题目"
+              aria-label={`查找提及 ${concept.term} 的题目`}
+              onClick={() => onFindMentions(concept.id)}
+            >
+              <Search size={13} />
+              <span>提及</span>
+            </button>
             {sourceQuestions && sourceQuestions.size > 1 && (
               <ActionMenu
                 label={`查看 ${concept.term} 的来源题（${sourceQuestions.size}）`}
@@ -1061,6 +1076,7 @@ export function ConceptsView({
   onSelectFolder,
   onClearFocusConcept,
   onOpenQuestion,
+  resumeReview,
 }: {
   data: Workspace;
   mutate: WorkspaceMutate;
@@ -1070,6 +1086,7 @@ export function ConceptsView({
   onSelectFolder: (folderId: string | null) => void;
   onClearFocusConcept?: () => void;
   onOpenQuestion: (q: QuestionView) => void;
+  resumeReview?: { label: string; open: () => void };
 }) {
   const concepts = data.concepts ?? [];
   const conceptFolders = data.conceptFolders ?? [];
@@ -1080,6 +1097,18 @@ export function ConceptsView({
   );
   const activeFolder = folderId ? (index.byId.get(folderId) ?? null) : null;
   const currentFolderId = activeFolder ? activeFolder.id : null;
+  const [mentionId, setMentionId] = useState<string | null>(null);
+  const mentionedConcept = concepts.find((concept) => concept.id === mentionId);
+  const mentions = useMemo(() => {
+    if (!mentionedConcept) return [];
+    const term = [mentionedConcept];
+    const matcher = buildConceptMatcherPattern(term);
+    return data.questions.filter(
+      (question) => !question.archived &&
+        (findConceptMatchesInText(question.title, term, matcher).length > 0 ||
+          findConceptMatchesInText(question.answer, term, matcher).length > 0),
+    );
+  }, [mentionedConcept, data.questions]);
 
   // Search state (subtree-scoped by default inside a folder, toggleable to global).
   const [search, setSearch] = useState("");
@@ -1651,65 +1680,17 @@ export function ConceptsView({
       />
 
       <div className="library-main-pane">
-        {/* Breadcrumb bar (also drag-to-move drop target) */}
-        <nav className="library-breadcrumb" aria-label="概念路径">
-          <button
-            type="button"
-            className={`library-crumb ${!activeFolder ? "is-current" : ""} ${dragOverTarget === "CRUMB_ROOT" ? "is-drag-over" : ""}`}
-            onClick={() => onSelectFolder(null)}
-            onDragOver={(e) => {
-              if (e.dataTransfer.types.includes(CONCEPT_DRAG_MIME)) {
-                e.preventDefault();
-                setDragOverTarget("CRUMB_ROOT");
-              }
-            }}
-            onDragLeave={() => {
-              if (dragOverTarget === "CRUMB_ROOT") setDragOverTarget(null);
-            }}
-            onDrop={(e) => {
-              e.preventDefault();
-              setDragOverTarget(null);
-              const p = parseConceptDragPayload(e.dataTransfer);
-              if (p) void handleDropMove(null, p);
-            }}
-          >
-            <Home size={14} />
-            <span>{CONCEPT_ROOT_LABEL}</span>
-          </button>
-
-          {breadcrumbs.map((crumb, idx) => {
-            const isLast = idx === breadcrumbs.length - 1;
-            return (
-              <span key={crumb.id} className="library-crumb-wrap">
-                <ChevronRight size={13} className="library-crumb-sep" />
-                <button
-                  type="button"
-                  className={`library-crumb ${isLast ? "is-current" : ""} ${dragOverTarget === `CRUMB_${crumb.id}` ? "is-drag-over" : ""}`}
-                  onClick={() => onSelectFolder(crumb.id)}
-                  onDragOver={(e) => {
-                    if (e.dataTransfer.types.includes(CONCEPT_DRAG_MIME)) {
-                      e.preventDefault();
-                      setDragOverTarget(`CRUMB_${crumb.id}`);
-                    }
-                  }}
-                  onDragLeave={() => {
-                    if (dragOverTarget === `CRUMB_${crumb.id}`) {
-                      setDragOverTarget(null);
-                    }
-                  }}
-                  onDrop={(e) => {
-                    e.preventDefault();
-                    setDragOverTarget(null);
-                    const p = parseConceptDragPayload(e.dataTransfer);
-                    if (p) void handleDropMove(crumb.id, p);
-                  }}
-                >
-                  {crumb.title}
-                </button>
-              </span>
-            );
-          })}
-        </nav>
+        <FolderBreadcrumbs
+          label="概念路径"
+          items={[
+            { key: "root", title: CONCEPT_ROOT_LABEL, open: () => onSelectFolder(null) },
+            ...breadcrumbs.map((folder) => ({
+              key: folder.id,
+              title: folder.title,
+              open: () => onSelectFolder(folder.id),
+            })),
+          ]}
+        />
 
         {/* Single-entry header bar: ONE 新建文件夹 + ONE 新增概念 */}
         <header className="library-pane-header">
@@ -1744,6 +1725,11 @@ export function ConceptsView({
           </div>
 
           <div className="library-pane-actions">
+            {resumeReview && (
+              <Button type="button" size="sm" variant="outline" onClick={resumeReview.open}>
+                <RotateCcw size={14} /> {resumeReview.label}
+              </Button>
+            )}
             <Button
               type="button"
               size="sm"
@@ -2182,6 +2168,7 @@ export function ConceptsView({
                         onStartEdit={handleStartEdit}
                         onOpenMove={handleOpenMoveConcept}
                         onOpenQuestion={onOpenQuestion}
+                        onFindMentions={setMentionId}
                         onOpenFolder={onSelectFolder}
                         onStartConfirmDelete={setConfirmDeleteId}
                         onConfirmDelete={handleConfirmDeleteClick}
@@ -2237,6 +2224,32 @@ export function ConceptsView({
         </section>
       </div>
 
+      {mentionedConcept && (
+        <Dialog
+          open
+          onOpenChange={(open) => { if (!open) setMentionId(null); }}
+          title={`提及「${mentionedConcept.term}」的题目`}
+          description="按概念名称和别名匹配题目标题与正文。"
+        >
+          {mentions.length ? (
+            <ul className="concept-mention-list">
+              {mentions.map((question) => (
+                <li key={question.id}>
+                  <button type="button" className="library-item-main" onClick={() => {
+                    setMentionId(null);
+                    onOpenQuestion(question);
+                  }}>
+                    <strong>{question.title}</strong>
+                    {question.folderPath && <small className="muted">{question.folderPath}</small>}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="muted">当前资料里没有找到这个概念。</p>
+          )}
+        </Dialog>
+      )}
       {createFolderParentId !== undefined && (
         <CreateConceptFolderDialog
           open

@@ -1,7 +1,7 @@
 "use client";
 import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { X } from "lucide-react";
-import type { ReactNode } from "react";
+import type { KeyboardEventHandler, ReactNode } from "react";
 import { cn } from "@/lib/utils";
 export function Dialog({
   open,
@@ -10,6 +10,8 @@ export function Dialog({
   description,
   children,
   className,
+  onOpenAutoFocus,
+  onKeyDown,
 }: {
   open: boolean;
   onOpenChange: (value: boolean) => void;
@@ -17,12 +19,18 @@ export function Dialog({
   description?: string;
   children: ReactNode;
   className?: string;
+  onOpenAutoFocus?: (event: Event) => void;
+  onKeyDown?: KeyboardEventHandler<HTMLDivElement>;
 }) {
   return (
     <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
       <DialogPrimitive.Portal>
         <DialogPrimitive.Overlay className="dialog-overlay" />
-        <DialogPrimitive.Content className={cn("dialog-content", className)}>
+        <DialogPrimitive.Content
+          className={cn("dialog-content", className)}
+          onOpenAutoFocus={onOpenAutoFocus}
+          onKeyDown={onKeyDown}
+        >
           <div className="dialog-grabber" aria-hidden="true" />
           <div className="dialog-header">
             <div>

@@ -1,5 +1,5 @@
 import type { DeckGroupView, DeckView, QuestionView } from "./types";
-import { isQuestionDue } from "./review-queue";
+import { isQuestionDue, type QuestionScope } from "./review-queue";
 
 export const ROOT_FOLDER_LABEL = "我的资料";
 export const MAX_FOLDER_DEPTH = 8;
@@ -491,6 +491,22 @@ export function buildFolderIndex(decks: readonly DeckView[]): FolderIndex {
     publishedDescendants: publishedDescendantsOf,
     flatOwnedList,
     flatOwned,
+  };
+}
+
+export function folderQuestionScope(
+  index: FolderIndex,
+  folderId: string | null,
+  subGroupId?: string | null,
+): QuestionScope {
+  if (!folderId) return {};
+  const deck = index.byId.get(folderId);
+  return {
+    deckIds: index.subtreeDeckIds(folderId, { includeSubscriptions: true }),
+    ...(deck && !deck.isOwner && subGroupId &&
+      deck.groups.some((group) => group.id === subGroupId)
+      ? { groupIds: index.subGroupDescendantIds(deck, subGroupId) }
+      : {}),
   };
 }
 

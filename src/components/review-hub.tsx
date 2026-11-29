@@ -21,6 +21,7 @@ import { Button } from "./ui/button";
 export type ReviewHubProps = {
   data: Workspace;
   onStartReview: (deckId?: string) => void;
+  resumeReview?: { label: string; open: () => void };
   onStartCram: (questions: QuestionView[], label: string) => void;
   onOpenDeck: (deckId?: string | null) => void;
   onOpenHistory: () => void;
@@ -40,6 +41,7 @@ type DeckReviewItem = {
 export function ReviewHub({
   data,
   onStartReview,
+  resumeReview,
   onStartCram,
   onOpenDeck,
   onOpenHistory,
@@ -249,14 +251,20 @@ export function ReviewHub({
         </div>
 
         <div className="review-hub-actions">
+          {resumeReview && (
+            <Button size="lg" onClick={resumeReview.open}>
+              <ArrowRight size={16} /> {resumeReview.label}
+            </Button>
+          )}
           {sessionTotal > 0 ? (
             <Button
               size="lg"
+              variant={resumeReview ? "outline" : "default"}
               className="review-hub-primary-cta"
               onClick={() => onStartReview()}
             >
               <RotateCcw size={16} />
-              开始本轮复习
+              {resumeReview ? "开始新一轮复习" : "开始本轮复习"}
               <ArrowRight size={16} />
             </Button>
           ) : active.length > 0 ? (

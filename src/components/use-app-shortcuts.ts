@@ -37,7 +37,7 @@ export function useAppShortcuts({
   onToggleAi: () => void;
   onCloseAi: () => void;
   onCloseSidebar: () => void;
-  onQuickSearch: (viaSlash: boolean) => void;
+  onQuickSearch: () => boolean;
   onToggleSettings?: () => void;
 }) {
   const ctxRef = useRef({
@@ -109,21 +109,16 @@ export function useAppShortcuts({
         ctx.onCloseSidebar();
         return;
       }
-      if (
-        ctx.isEditing ||
-        target?.closest("input,textarea,select,[contenteditable='true']") ||
-        hasBlockingOverlay()
-      )
-        return;
+      if (ctx.isEditing || hasBlockingOverlay()) return;
       const isPlainSlash =
-        event.key === "/" && !event.ctrlKey && !event.metaKey && !event.altKey;
+        event.key === "/" && !event.ctrlKey && !event.metaKey && !event.altKey &&
+        !target?.closest("input,textarea,select,[contenteditable='true']");
       const isModK =
         (event.metaKey || event.ctrlKey) &&
-        !event.altKey &&
+        !event.altKey && !event.shiftKey &&
         event.key.toLowerCase() === "k";
-      if (isPlainSlash || isModK) {
+      if ((isPlainSlash || isModK) && ctx.onQuickSearch()) {
         event.preventDefault();
-        ctx.onQuickSearch(isPlainSlash);
       }
     }
     window.addEventListener("keydown", shortcuts);

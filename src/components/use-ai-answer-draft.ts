@@ -57,7 +57,6 @@ export function useAiAnswerDraft(
   async function generate(q: QuestionView, requirements: string) {
     if (!data || request.current || saveInFlight.current) return;
     if (!data.settings.hasKey) {
-      close();
       onSettings();
       return;
     }
@@ -95,10 +94,6 @@ export function useAiAnswerDraft(
   }
   function open(q: QuestionView) {
     if (!data || !q.isOwner || q.archived || q.answer.trim()) return;
-    if (!data.settings.hasKey) {
-      onSettings();
-      return;
-    }
     stop();
     let saved = { answer: "", instructions: "" };
     try {
@@ -119,7 +114,8 @@ export function useAiAnswerDraft(
     setEditing(false);
     setError("");
     setNeedsKey(false);
-    if (!saved.answer) void generate(q, saved.instructions);
+    if (!data.settings.hasKey) onSettings();
+    else if (!saved.answer) void generate(q, saved.instructions);
   }
   function edit(value: string) {
     setAnswer(value);
@@ -175,9 +171,6 @@ export function useAiAnswerDraft(
       if (question) void generate(question, instructions);
     },
     save: () => void save(),
-    configure: () => {
-      close();
-      onSettings();
-    },
+    configure: onSettings,
   };
 }

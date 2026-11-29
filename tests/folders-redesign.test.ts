@@ -9,6 +9,8 @@ import { drizzle as pgliteDrizzle } from "drizzle-orm/pglite";
 import { migrate as pgliteMigrate } from "drizzle-orm/pglite/migrator";
 import * as dbSchema from "../src/db/schema";
 import type { CatalogDeckPreview, Workspace } from "../src/lib/types";
+import { buildFolderIndex, folderQuestionScope } from "../src/lib/folders";
+import { buildReviewQueue } from "../src/lib/review-queue";
 import {
   computeUnpublishedDiff,
   normalizeReleaseGroups,
@@ -1365,6 +1367,16 @@ test("nested independent publishing isolates aliases, guards autoSubscribeNew/su
   assert.equal(
     followerWs.questions.filter((q) => q.deckId === backend.id).length,
     3,
+  );
+  const redisScope = folderQuestionScope(buildFolderIndex(followerWs.decks), backend.id, redis.id);
+  const redisQueue = buildReviewQueue(followerWs.questions, {
+    dailyNewLimit: 10,
+    newLearnedToday: 0,
+    ...redisScope,
+  });
+  assert.deepEqual(
+    redisQueue.queue.map(({ title }) => title).sort(),
+    ["Redis Cluster 哈希槽", "Redis 内存淘汰策略"],
   );
 
   // Author now ALSO independently publishes child folder `Redis` (nested published folder!)

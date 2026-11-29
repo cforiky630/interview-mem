@@ -32,7 +32,7 @@ import type { ImportFile } from "@/lib/import-files";
 import { IMPORT_LIMITS } from "@/lib/import-material";
 import type { ProofreadItemResult } from "@/lib/ai-proofread";
 import type { ImportMethod, ImportPreview } from "@/lib/import-preview";
-import type { Workspace } from "@/lib/types";
+import type { QuestionView, Workspace } from "@/lib/types";
 import type { Mutate } from "./dialogs";
 import { FolderSelectOptions } from "./folder-select-options";
 import { Button } from "./ui/button";
@@ -133,6 +133,7 @@ export function ImportDialog({
   preferredDeck,
   mutate,
   onView,
+  onOpenQuestion,
   onInbox,
   onSettings,
   seed,
@@ -144,6 +145,7 @@ export function ImportDialog({
   preferredDeck?: string | null;
   mutate: Mutate;
   onView: (id: string | null) => void;
+  onOpenQuestion: (question: QuestionView, ids: string[]) => void;
   onInbox: () => void;
   onSettings: () => void;
   seed?: ImportSeed;
@@ -216,6 +218,7 @@ export function ImportDialog({
     updated: number;
     createdFolders: number;
     reusedFolders: number;
+    questionIds: string[];
   } | null>(null);
   const controller = useRef<AbortController | null>(null);
   const proofreadController = useRef<AbortController | null>(null);
@@ -923,6 +926,9 @@ export function ImportDialog({
           updated: Number(saved.updated ?? 0),
           createdFolders: Number(saved.createdFolders ?? 0),
           reusedFolders: Number(saved.reusedFolders ?? 0),
+          questionIds: Array.isArray(saved.questionIds)
+            ? saved.questionIds.filter((id): id is string => typeof id === "string")
+            : [],
         });
         const remainingText = fileMode ? raw : "";
         const remainingFiles = fileMode ? [] : files;
@@ -1184,7 +1190,15 @@ export function ImportDialog({
   const locked =
     busy || proofreading || reading || saving || discarding || !!result;
   const parseLabel = hasPreview ? "重新解析" : "解析并预览";
-  const toInbox = selected.every((q) => !q.answer.trim());
+  const importedIds = new Set(result?.questionIds);
+  const importedQuestions = result
+    ? data.questions.filter((q) => q.isOwner && importedIds.has(q.id))
+    : [];
+  const hasMissingResults =
+    !!result && result.added + result.updated > 0 && !importedQuestions.length;
+  const toInbox = importedQuestions.length
+    ? importedQuestions.every((q) => !q.answer.trim())
+    : hasMissingResults && selected.every((q) => !q.answer.trim());
   const allSelected =
     questions.length > 0 && selected.length === questions.length;
   const proofreadPendingTotal = questions.reduce(
@@ -1202,7 +1216,7 @@ export function ImportDialog({
       title={seed?.editQuestion ? "预览题目切分" : "导入资料"}
       className="import-workflow"
     >
-      <div className="import-step-bar">
+      {!result && <div className="import-step-bar">
         <div className="import-steps" role="group" aria-label="导入步骤">
           <button
             type="button"
@@ -1226,9 +1240,32 @@ export function ImportDialog({
             导入到 <strong title={destination}>{destination}</strong>
           </p>
         )}
-      </div>
+      </div>}
 
-      {step === "source" ? (
+      {result ? (
+        <section className="import-stage" aria-labelledby="import-results-heading">
+          <h3 id="import-results-heading">本次入库</h3>
+          {importedQuestions.length ? (
+            <ul className="import-receipt-list">
+              {importedQuestions.map((question) => (
+                <li key={question.id}>
+                  <button type="button" className="import-receipt-item" onClick={() => {
+                    close();
+                    onOpenQuestion(question, importedQuestions.map(({ id }) => id));
+                  }}>
+                    <span><strong>{question.title}</strong>
+                      <small>{question.folderPath || ROOT_FOLDER_LABEL}</small>
+                    </span>
+                    <ArrowRight size={15} />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="muted">{hasMissingResults ? "可打开目标文件夹查看。" : "这批没有新增或更新的题目。"}</p>
+          )}
+        </section>
+      ) : step === "source" ? (
         <section
           className="import-stage import-source-stage"
           aria-label="原文资料"
@@ -1761,10 +1798,11 @@ export function ImportDialog({
               onClick={() => {
                 close();
                 if (toInbox) onInbox();
-                else onView(deckId || null);
+                else if (hasMissingResults) onView(deckId || null);
               }}
             >
-              {toInbox ? "去补答案" : "去资料库看看"} <ArrowRight size={15} />
+              {toInbox ? "去补答案" : hasMissingResults ? "查看目标文件夹" : "完成"}
+              {toInbox || hasMissingResults ? <ArrowRight size={15} /> : <Check size={15} />}
             </Button>
           </>
         ) : (

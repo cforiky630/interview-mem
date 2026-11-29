@@ -1383,6 +1383,39 @@
 }
 
 .import-footer > .import-progress,
+.import-receipt-list {
+  display: grid;
+  gap: 6px;
+  list-style: none;
+  padding: 0;
+  margin: 8px 0 0;
+}
+
+.import-receipt-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  padding: 9px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  text-align: left;
+}
+
+.import-receipt-item:hover {
+  background: var(--hover);
+}
+
+.import-receipt-item small {
+  display: block;
+  color: var(--muted);
+}
+
+.import-receipt-item > svg {
+  flex-shrink: 0;
+}
+
 .import-receipt {
   display: flex;
   align-items: center;

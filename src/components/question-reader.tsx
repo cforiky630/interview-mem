@@ -190,6 +190,7 @@ export function QuestionReader({
   onToggleAi,
   onAskAi,
   onBeforeOpenAnnotations,
+  reviewRevealed = false,
   onRevealedChange,
   readingList,
   onJumpQuestion,
@@ -228,6 +229,7 @@ export function QuestionReader({
   onToggleAi?: (open?: boolean) => void;
   onAskAi?: (request: Omit<AiTrigger, "nonce">) => void;
   onBeforeOpenAnnotations?: () => void;
+  reviewRevealed?: boolean;
   onRevealedChange?: (revealed: boolean) => void;
   readingList?: QuestionView[];
   onJumpQuestion?: (q: QuestionView) => void;
@@ -238,7 +240,8 @@ export function QuestionReader({
   const [outlineOpen, setOutlineOpen] = useState(false);
   const outlineWrapRef = useRef<HTMLDivElement>(null);
   const currentOutlineItemRef = useRef<HTMLButtonElement>(null);
-  const [revealed, setRevealed] = useState(!review);
+  const revealed = !review || reviewRevealed;
+  const setRevealed = onRevealedChange;
   const [compareLayout, setCompareLayout] = useState<"split" | "stack">(() =>
     readReviewCompareLayoutPref(),
   );
@@ -369,9 +372,6 @@ export function QuestionReader({
     }));
     setEditError("");
   }
-  useEffect(() => {
-    onRevealedChange?.(revealed);
-  }, [revealed, onRevealedChange]);
   useEffect(() => {
     if (editingTitle || editingAnswer || editingNote) setSelection(null);
   }, [editingTitle, editingAnswer, editingNote]);
@@ -507,7 +507,6 @@ export function QuestionReader({
   }, [answerKey, question.id]);
   useEffect(() => {
     if (!review) return;
-    setRevealed(false);
     setOralRunning(false);
     setTab("answer");
   }, [question.revision, review]);
@@ -746,7 +745,7 @@ export function QuestionReader({
         return;
       if (event.code === "Space" && !revealed) {
         event.preventDefault();
-        setRevealed(true);
+        setRevealed?.(true);
       } else if (
         revealed &&
         ["1", "2", "3", "4"].includes(event.key) &&
@@ -1552,7 +1551,7 @@ export function QuestionReader({
               !event.nativeEvent.isComposing
             ) {
               event.preventDefault();
-              setRevealed(true);
+              setRevealed?.(true);
             }
           }}
         />
@@ -1642,7 +1641,7 @@ export function QuestionReader({
                     ) {
                       event.preventDefault();
                       setOralRunning(false);
-                      setRevealed(true);
+                      setRevealed?.(true);
                     }
                   }}
                 />
@@ -1664,7 +1663,7 @@ export function QuestionReader({
           <Button
             onClick={() => {
               setOralRunning(false);
-              setRevealed(true);
+              setRevealed?.(true);
             }}
           >
             <Eye size={15} /> 对照答案
@@ -1693,7 +1692,7 @@ export function QuestionReader({
               className="text-button"
               onClick={() => {
                 setOralRunning(false);
-                setRevealed(false);
+                setRevealed?.(false);
                 onToggleAi?.(false);
                 setTab("answer");
               }}
@@ -2711,7 +2710,7 @@ export function QuestionReader({
             className="mobile-dock-primary"
             onClick={() => {
               setOralRunning(false);
-              setRevealed(true);
+              setRevealed?.(true);
             }}
           >
             <Eye size={16} /> 对照答案
@@ -2961,6 +2960,7 @@ export function ReviewComplete({
   weakCount = 0,
   onDrillWeak,
   onBack,
+  backLabel = "回到今日",
   onLibrary,
 }: {
   count: number;
@@ -2970,7 +2970,8 @@ export function ReviewComplete({
   weakCount?: number;
   onDrillWeak?: () => void;
   onBack: () => void;
-  onLibrary: () => void;
+  backLabel?: string;
+  onLibrary?: () => void;
 }) {
   return (
     <div className="page review-complete">
@@ -3018,11 +3019,13 @@ export function ReviewComplete({
             <RotateCcw size={15} /> 重练本轮薄弱题（{weakCount}）
           </Button>
         )}
-        <Button variant="outline" onClick={onLibrary}>
-          <BookOpen size={15} /> 我的资料
-        </Button>
+        {onLibrary && (
+          <Button variant="outline" onClick={onLibrary}>
+            <BookOpen size={15} /> 我的资料
+          </Button>
+        )}
         <Button onClick={onBack}>
-          回到今日
+          {backLabel}
           <ArrowRight size={16} />
         </Button>
       </div>

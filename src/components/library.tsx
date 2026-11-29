@@ -27,7 +27,6 @@ import {
   FolderOpen,
   FolderPlus,
   Globe,
-  Home,
   Link2,
   PenLine,
   Play,
@@ -61,18 +60,21 @@ import {
   ROOT_FOLDER_LABEL,
   buildFolderIndex,
   findExactDuplicateClusters,
+  folderQuestionScope,
   readRecentQuestionIds,
   sortQuestionsList,
   type ItemSortKey,
 } from "@/lib/folders";
 import {
   buildReviewQueue,
+  isInQuestionScope,
   isQuestionDue,
   isQuestionMajorRevisionDue,
 } from "@/lib/review-queue";
 import { relativeDue } from "@/lib/utils";
 import { ActionMenu } from "./ui/action-menu";
 import { Button } from "./ui/button";
+import { FolderBreadcrumbs, type FolderBreadcrumbItem } from "./folder-breadcrumbs";
 import {
   DRAG_MIME,
   FolderTree,
@@ -100,14 +102,13 @@ export type LibraryProps = {
   subGroupId: string | null;
   recentVersion?: number;
   selectionResetToken?: number;
-  searchToken?: number;
   mutate: WorkspaceMutate;
   onSelectFolder: (folderId: string | null, subGroupId?: string | null) => void;
   onSelectSubGroup: (subGroupId: string | null) => void;
   onSelectQuickView: (quick: LibraryQuickView | null) => void;
   onOpenQuestion: (q: QuestionView, orderedIds?: string[]) => void;
   onPractice: (q: QuestionView) => void;
-  onReviewFolder: (folderId?: string) => void;
+  onReviewFolder: (folderId?: string, groupId?: string | null) => void;
   onCram: (questions: QuestionView[], label: string) => void;
   onCreateFolder: (parentId: string | null) => void;
   onEditFolder: (folder: DeckView) => void;
@@ -149,7 +150,6 @@ export function Library({
   subGroupId,
   recentVersion = 0,
   selectionResetToken = 0,
-  searchToken = 0,
   mutate,
   onSelectFolder,
   onSelectSubGroup,
@@ -188,13 +188,6 @@ export function Library({
   const [searchGlobal, setSearchGlobal] = useState(false);
   const [activeTag, setActiveTag] = useState<string | null>(null);
   const [sortBy, setSortBy] = useState<ItemSortKey>("name");
-  const searchInputRef = useRef<HTMLInputElement>(null);
-
-  useEffect(() => {
-    if (searchToken > 0) {
-      searchInputRef.current?.focus();
-    }
-  }, [searchToken]);
 
   // Reset folder-scoped toggles when changing location.
   useEffect(() => {
@@ -287,19 +280,10 @@ export function Library({
     };
   }, [data.questions, recentIds, duplicateClusters.length]);
 
-  // Recursive subtree scope for current owned folder (owned folders + placed subscriptions).
-  const currentSubtreeDeckIds = useMemo(() => {
-    if (!activeDeck) return null;
-    if (!activeDeck.isOwner) return new Set<string>([activeDeck.id]);
-    const ownedIds = index.subtreeOwnedIds(activeDeck.id);
-    const all = new Set<string>(ownedIds);
-    for (const fid of ownedIds) {
-      for (const sub of index.subscriptionsByFolder.get(fid) ?? []) {
-        all.add(sub.id);
-      }
-    }
-    return all;
-  }, [activeDeck, index]);
+  const questionScope = useMemo(
+    () => folderQuestionScope(index, activeDeck?.id ?? null, subGroupId),
+    [activeDeck, index, subGroupId],
+  );
 
   // Subtree review & cram counts for current folder.
   const folderPracticeStats = useMemo(() => {
@@ -307,7 +291,7 @@ export function Library({
     const { queue, active } = buildReviewQueue(data.questions, {
       dailyNewLimit: data.settings.dailyNewLimit,
       newLearnedToday: data.stats.newLearnedToday,
-      ...(currentSubtreeDeckIds ? { deckIds: currentSubtreeDeckIds } : {}),
+      ...questionScope,
     });
     return { sessionReady: queue.length, cramItems: active };
   }, [
@@ -315,7 +299,7 @@ export function Library({
     data.questions,
     data.settings.dailyNewLimit,
     data.stats.newLearnedToday,
-    currentSubtreeDeckIds,
+    questionScope,
   ]);
 
   // Current level child folders & placed subscriptions (when browsing owned folder or root).
@@ -418,16 +402,9 @@ export function Library({
     } else if (quickView === "duplicates" || quickView === "trash") {
       pool = [];
     } else if (isSearch) {
-      if (searchGlobal || !currentSubtreeDeckIds) {
-        pool = data.questions.filter((q) => !q.archived);
-      } else {
-        pool = data.questions.filter(
-          (q) =>
-            !q.archived &&
-            q.deckId !== null &&
-            currentSubtreeDeckIds.has(q.deckId),
-        );
-      }
+      pool = data.questions.filter(
+        (q) => !q.archived && (searchGlobal || isInQuestionScope(q, questionScope)),
+      );
     } else if (isSubscriptionView && activeDeck) {
       const curGroup =
         subGroupId && subGroupTree.byId.has(subGroupId) ? subGroupId : null;
@@ -487,7 +464,7 @@ export function Library({
     deferredSearch,
     activeTag,
     searchGlobal,
-    currentSubtreeDeckIds,
+    questionScope,
     isSubscriptionView,
     activeDeck,
     subGroupId,
@@ -779,14 +756,14 @@ export function Library({
     }
   }
 
-  // Breadcrumbs for current owned folder or subscription placement.
-  const ownedBreadcrumbs = useMemo(() => {
-    if (quickView) return [];
-    if (!activeDeck) return [];
-    if (activeDeck.isOwner) return index.breadcrumbsOf(activeDeck.id);
-    if (activeDeck.parentId) return index.breadcrumbsOf(activeDeck.parentId);
-    return [];
-  }, [quickView, activeDeck, index]);
+  const libraryPath: FolderBreadcrumbItem[] = index.breadcrumbsFor(quickView ? null : folderId, subGroupId).map((node) => ({
+    key: node.subGroupId ?? node.id ?? "root",
+    title: node.title,
+    open: () => onSelectFolder(node.id, node.subGroupId),
+  }));
+  if (quickView) {
+    libraryPath.push({ key: quickView, title: QUICK_VIEW_TITLES[quickView] });
+  }
 
   const ownedCount = data.decks.filter((d) => d.isOwner).length;
   const changedPublishCount = data.decks.filter(
@@ -808,10 +785,11 @@ export function Library({
         userId={data.user.id}
         decks={data.decks}
         activeFolderId={folderId}
+        activeSubGroupId={subGroupTree.breadcrumbs.at(-1)?.id ?? null}
         activeQuickView={quickView}
         counts={quickCounts}
         onSelectRoot={() => onSelectFolder(null)}
-        onSelectFolder={(id) => onSelectFolder(id)}
+        onSelectFolder={onSelectFolder}
         onSelectQuickView={(q) => onSelectQuickView(q)}
         onDropMove={(targetId, payload) =>
           void handleDropMove(targetId, payload)
@@ -880,100 +858,7 @@ export function Library({
           </div>
         )}
 
-        {/* Breadcrumb bar (also desktop drag-to-move target!) */}
-        <nav className="library-breadcrumb" aria-label="当前路径">
-          <button
-            type="button"
-            className={`library-crumb ${!quickView && !activeDeck ? "is-current" : ""} ${dragOverTarget === "CRUMB_ROOT" ? "is-drag-over" : ""}`}
-            onClick={() => onSelectFolder(null)}
-            onDragOver={(e) => {
-              if (e.dataTransfer.types.includes(DRAG_MIME)) {
-                e.preventDefault();
-                setDragOverTarget("CRUMB_ROOT");
-              }
-            }}
-            onDragLeave={() => {
-              if (dragOverTarget === "CRUMB_ROOT") setDragOverTarget(null);
-            }}
-            onDrop={(e) => {
-              e.preventDefault();
-              setDragOverTarget(null);
-              const p = parseDragPayload(e.dataTransfer);
-              if (p) void handleDropMove(null, p);
-            }}
-          >
-            <Home size={14} />
-            <span>{ROOT_FOLDER_LABEL}</span>
-          </button>
-
-          {quickView && (
-            <>
-              <ChevronRight size={13} className="library-crumb-sep" />
-              <span className="library-crumb is-current">
-                {QUICK_VIEW_TITLES[quickView]}
-              </span>
-            </>
-          )}
-
-          {!quickView &&
-            ownedBreadcrumbs.map((crumb, idx) => {
-              const isLast =
-                !isSubscriptionView && idx === ownedBreadcrumbs.length - 1;
-              return (
-                <span key={crumb.id} className="library-crumb-wrap">
-                  <ChevronRight size={13} className="library-crumb-sep" />
-                  <button
-                    type="button"
-                    className={`library-crumb ${isLast ? "is-current" : ""} ${dragOverTarget === `CRUMB_${crumb.id}` ? "is-drag-over" : ""}`}
-                    onClick={() => onSelectFolder(crumb.id)}
-                    onDragOver={(e) => {
-                      if (e.dataTransfer.types.includes(DRAG_MIME)) {
-                        e.preventDefault();
-                        setDragOverTarget(`CRUMB_${crumb.id}`);
-                      }
-                    }}
-                    onDragLeave={() => {
-                      if (dragOverTarget === `CRUMB_${crumb.id}`)
-                        setDragOverTarget(null);
-                    }}
-                    onDrop={(e) => {
-                      e.preventDefault();
-                      setDragOverTarget(null);
-                      const p = parseDragPayload(e.dataTransfer);
-                      if (p) void handleDropMove(crumb.id, p);
-                    }}
-                  >
-                    {crumb.title}
-                  </button>
-                </span>
-              );
-            })}
-
-          {!quickView && isSubscriptionView && activeDeck && (
-            <>
-              <ChevronRight size={13} className="library-crumb-sep" />
-              <button
-                type="button"
-                className={`library-crumb ${subGroupTree.breadcrumbs.length === 0 ? "is-current" : ""}`}
-                onClick={() => onSelectSubGroup(null)}
-              >
-                <Rss size={12} /> {activeDeck.title}
-              </button>
-              {subGroupTree.breadcrumbs.map((g, idx) => (
-                <span key={g.id} className="library-crumb-wrap">
-                  <ChevronRight size={13} className="library-crumb-sep" />
-                  <button
-                    type="button"
-                    className={`library-crumb ${idx === subGroupTree.breadcrumbs.length - 1 ? "is-current" : ""}`}
-                    onClick={() => onSelectSubGroup(g.id)}
-                  >
-                    {g.title}
-                  </button>
-                </span>
-              ))}
-            </>
-          )}
-        </nav>
+        <FolderBreadcrumbs label="当前路径" items={libraryPath} />
 
         {/* Header bar with title, subtree stats, and actions */}
         <header className="library-pane-header">
@@ -1032,7 +917,7 @@ export function Library({
               {folderPracticeStats.sessionReady > 0 && (
                 <Button
                   size="sm"
-                  onClick={() => onReviewFolder(activeDeck?.id)}
+                  onClick={() => onReviewFolder(activeDeck?.id, subGroupId)}
                 >
                   <RotateCcw size={14} /> 复习 (
                   {folderPracticeStats.sessionReady})
@@ -1045,7 +930,7 @@ export function Library({
                   onClick={() =>
                     onCram(
                       folderPracticeStats.cramItems,
-                      activeDeck?.title ?? ROOT_FOLDER_LABEL,
+                      subGroupTree.breadcrumbs.at(-1)?.title ?? activeDeck?.title ?? ROOT_FOLDER_LABEL,
                     )
                   }
                 >
@@ -1223,7 +1108,6 @@ export function Library({
               <div className="library-search-box">
                 <Search size={15} />
                 <input
-                  ref={searchInputRef}
                   type="search"
                   aria-label="搜索题目"
                   value={search}
@@ -1233,7 +1117,7 @@ export function Library({
                       ? `在「${QUICK_VIEW_TITLES[quickView]}」中搜索…`
                       : searchGlobal || !activeDeck
                         ? "在全部资料中搜索标题、标签、路径或正文…"
-                        : `在「${activeDeck.title}」及子文件夹中搜索…`
+                        : `在「${subGroupTree.breadcrumbs.at(-1)?.title ?? activeDeck.title}」及子文件夹中搜索…`
                   }
                 />
                 {search && (
@@ -1255,7 +1139,7 @@ export function Library({
                   onClick={() => setSearchGlobal((v) => !v)}
                 >
                   {searchGlobal
-                    ? `仅搜「${activeDeck.title}」`
+                    ? `仅搜「${subGroupTree.breadcrumbs.at(-1)?.title ?? activeDeck.title}」`
                     : "在全部资料中搜索"}
                 </Button>
               )}

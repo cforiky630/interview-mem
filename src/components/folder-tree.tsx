@@ -16,7 +16,7 @@ import {
   Star,
   Trash2,
 } from "lucide-react";
-import type { DeckView } from "@/lib/types";
+import type { DeckGroupView, DeckView } from "@/lib/types";
 import type { LibraryQuickView } from "@/lib/navigation";
 import {
   ROOT_FOLDER_LABEL,
@@ -37,6 +37,10 @@ export type DragMovePayload =
     };
 
 export const DRAG_MIME = "application/x-shiyi-move";
+
+function nodeKey(deckId: string, groupId?: string | null) {
+  return groupId ? `${deckId}:${groupId}` : deckId;
+}
 
 export function parseDragPayload(
   dt: DataTransfer | null,
@@ -59,6 +63,7 @@ export function FolderTree({
   userId,
   decks,
   activeFolderId,
+  activeSubGroupId,
   activeQuickView,
   counts,
   onSelectRoot,
@@ -69,6 +74,7 @@ export function FolderTree({
   userId: string;
   decks: readonly DeckView[];
   activeFolderId: string | null;
+  activeSubGroupId: string | null;
   activeQuickView: LibraryQuickView | null;
   counts: {
     all: number;
@@ -79,7 +85,7 @@ export function FolderTree({
     archived: number;
   };
   onSelectRoot: () => void;
-  onSelectFolder: (folderId: string) => void;
+  onSelectFolder: (folderId: string, groupId?: string | null) => void;
   onSelectQuickView: (quick: LibraryQuickView) => void;
   onDropMove: (targetFolderId: string | null, payload: DragMovePayload) => void;
 }) {
@@ -112,15 +118,12 @@ export function FolderTree({
     });
   }, [expanded]);
 
-  // Auto-expand ancestor chain whenever activeFolderId changes.
+  // Open every parent of the active folder, including subscribed subfolders.
   useEffect(() => {
     if (!activeFolderId) return;
-    const ancestors = index.ancestorIds(activeFolderId);
-    const activeDeck = index.byId.get(activeFolderId);
-    const parentToExpand =
-      activeDeck && !activeDeck.isOwner && activeDeck.parentId
-        ? [...index.ancestorIds(activeDeck.parentId), activeDeck.parentId]
-        : ancestors;
+    const parentToExpand = index.breadcrumbsFor(activeFolderId, activeSubGroupId)
+      .slice(1, -1)
+      .flatMap((node) => node.id ? [nodeKey(node.id, node.subGroupId)] : []);
     if (!parentToExpand.length) return;
     setExpanded((prev) => {
       let changed = false;
@@ -134,7 +137,7 @@ export function FolderTree({
       if (changed) writeExpandedFolderIds(userId, next);
       return changed ? next : prev;
     });
-  }, [activeFolderId, index, userId]);
+  }, [activeFolderId, activeSubGroupId, index, userId]);
 
   function toggleExpand(folderId: string) {
     setExpanded((prev) => {
@@ -175,6 +178,23 @@ export function FolderTree({
   const rootSubs = index.subscriptionsByFolder.get(null) ?? [];
   const isRootActive = !activeQuickView && activeFolderId === null;
 
+  function renderToggle(id: string, title: string, hasChildren: boolean) {
+    if (!hasChildren) return <span className="folder-tree-spacer" aria-hidden="true" />;
+    const isOpen = expanded.has(id);
+    return (
+      <button
+        type="button"
+        className="folder-tree-toggle"
+        data-open={isOpen}
+        aria-label={isOpen ? `收起 ${title}` : `展开 ${title}`}
+        aria-expanded={isOpen}
+        onClick={() => toggleExpand(id)}
+      >
+        <ChevronRight size={13} className="folder-tree-chevron" />
+      </button>
+    );
+  }
+
   function renderOwnedNode(folder: DeckView, depth: number) {
     const childFolders = index.ownedChildren.get(folder.id) ?? [];
     const placedSubs = index.subscriptionsByFolder.get(folder.id) ?? [];
@@ -196,23 +216,7 @@ export function FolderTree({
           }}
           onDrop={(e) => handleDrop(e, folder.id)}
         >
-          {hasChildren ? (
-            <button
-              type="button"
-              className="folder-tree-toggle"
-              data-open={isOpen ? "true" : "false"}
-              aria-label={isOpen ? `收起 ${folder.title}` : `展开 ${folder.title}`}
-              aria-expanded={isOpen}
-              onClick={(e) => {
-                e.stopPropagation();
-                toggleExpand(folder.id);
-              }}
-            >
-              <ChevronRight size={13} className="folder-tree-chevron" />
-            </button>
-          ) : (
-            <span className="folder-tree-spacer" aria-hidden="true" />
-          )}
+          {renderToggle(folder.id, folder.title, hasChildren)}
           <button
             type="button"
             className="folder-tree-btn"
@@ -264,30 +268,45 @@ export function FolderTree({
     );
   }
 
-  function renderSubNode(sub: DeckView, depth: number) {
-    const isActive = !activeQuickView && activeFolderId === sub.id;
+  function renderSubNode(sub: DeckView, depth: number, group?: DeckGroupView) {
+    const groupId = group?.id ?? null;
+    const title = group?.title ?? sub.title;
+    const key = nodeKey(sub.id, groupId);
+    const children = index.subGroupChildrenOf(sub, groupId);
+    const isOpen = expanded.has(key);
+    const isActive = !activeQuickView && activeFolderId === sub.id && activeSubGroupId === groupId;
+    const Icon = !group ? Rss : isOpen || isActive ? FolderOpen : Folder;
     return (
-      <li key={sub.id} className="folder-tree-li">
+      <li key={key} className="folder-tree-li">
         <div
           className={`folder-tree-row is-subscription color-${sub.color} ${isActive ? "is-active" : ""}`}
           style={{ paddingLeft: `${8 + depth * 14}px` }}
         >
-          <span className="folder-tree-spacer" aria-hidden="true" />
+          {renderToggle(key, title, children.length > 0)}
           <button
             type="button"
             className="folder-tree-btn"
             aria-current={isActive ? "page" : undefined}
-            title={`订阅资料 · ${sub.ownerName}`}
-            onClick={() => onSelectFolder(sub.id)}
+            title={group ? index.pathOf(sub.id, groupId) : `订阅资料 · ${sub.ownerName}`}
+            onClick={() => onSelectFolder(sub.id, groupId)}
           >
-            <Rss size={14} className="folder-tree-sub-icon" />
-            <span className="folder-tree-label">{sub.title}</span>
-            {Boolean(sub.pendingUpdate) && (
+            <Icon size={14} className={group ? "folder-tree-icon" : "folder-tree-sub-icon"} />
+            <span className="folder-tree-label">{title}</span>
+            {!group && Boolean(sub.pendingUpdate) && (
               <span className="folder-tree-dot" title="有新版本可更新" />
             )}
-            <span className="folder-tree-count">{sub.count}</span>
+            {!group && <span className="folder-tree-count">{sub.count}</span>}
           </button>
         </div>
+        {children.length > 0 && (isOpen || mountedIds.has(key)) && (
+          <div className="folder-tree-children" data-open={isOpen} aria-hidden={!isOpen} inert={!isOpen}>
+            <div className="folder-tree-children-inner">
+              <ul className="folder-tree-list" role="group">
+                {children.map((child) => renderSubNode(sub, depth + 1, child))}
+              </ul>
+            </div>
+          </div>
+        )}
       </li>
     );
   }

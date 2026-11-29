@@ -502,9 +502,6 @@ export function AiIsland({
       userId: data.user.id,
     };
     setScope("question");
-    if (!data.settings.hasKey) {
-      return;
-    }
     const nextAttempt = trigger.attempt;
     setQuote(trigger.quote);
     setQuoteExpanded(false);
@@ -513,6 +510,7 @@ export function AiIsland({
     setActiveId(null);
     setItems([]);
     setInput(trigger.prompt);
+    if (!data.settings.hasKey) return;
     if (trigger.prompt.trim()) {
       void send(
         trigger.prompt,

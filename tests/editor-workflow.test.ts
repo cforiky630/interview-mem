@@ -253,19 +253,21 @@ test("reviewed whole-document splitting updates one stable question and adds the
       major: true,
     },
   };
-  for (const response of await Promise.all([
+  const responses = await Promise.all([
     commit.POST(request(alice, "/api/import/commit", payload)),
     commit.POST(request(alice, "/api/import/commit", payload)),
-  ])) {
+  ]);
+  const after = await state(alice);
+  for (const response of responses) {
     assert.equal(response.status, 200, await response.clone().text());
     assert.deepEqual(await response.json(), {
       added: 1,
       duplicates: 0,
       updated: 1,
+      questionIds: after.questions.map(({ id }) => id).sort(),
     });
   }
-  const after = await state(alice),
-    updated = after.questions.find((q) => q.id === currentId)!;
+  const updated = after.questions.find((q) => q.id === currentId)!;
   assert.equal(after.questions.length, 2);
   assert.equal(updated.revision, 3);
   assert.equal(updated.majorRevision, 3);

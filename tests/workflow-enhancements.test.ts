@@ -9,6 +9,7 @@ import {
   parseRouteFromSearch,
 } from "../src/lib/navigation";
 import { readChatEdits } from "../src/server/chat-edits";
+import { readReviewSession, saveReviewSession, type ReviewSession } from "../src/lib/review-session";
 
 Object.assign(process.env, {
   NODE_ENV: "test",
@@ -117,6 +118,22 @@ test("navigation: parseRouteFromSearch and buildSearchFromRoute round-trip clean
   assert.deepEqual(parseRouteFromSearch("?view=question"), { view: "library" });
   assert.deepEqual(parseRouteFromSearch("?view=review", true), { view: "review" });
   assert.deepEqual(parseRouteFromSearch("?view=review", false), { view: "review" });
+  const reviewRoute = { view: "review", reviewSessionId: "run-1" } as const;
+  assert.deepEqual(parseRouteFromSearch(buildSearchFromRoute(reviewRoute)), reviewRoute);
+  const linkedDuringReview = {
+    view: "question",
+    questionId: "q-9",
+    originView: "review",
+    originReviewSessionId: "run-1",
+  } as const;
+  assert.deepEqual(parseRouteFromSearch(buildSearchFromRoute(linkedDuringReview)), linkedDuringReview);
+  assert.deepEqual(parseRouteFromSearch("?view=question&id=q-9&deck=deck-1&group=grp-1"), {
+    view: "question",
+    questionId: "q-9",
+    originView: "library",
+    originDeckId: "deck-1",
+    originGroupId: "grp-1",
+  });
 
   const groupedSearch = buildSearchFromRoute({
     view: "library",
@@ -141,6 +158,46 @@ test("navigation: parseRouteFromSearch and buildSearchFromRoute round-trip clean
 
   assert.equal(extractSubscribeParam("?subscribe=shared-123"), "shared-123");
   assert.equal(parseRouteFromSearch("?view=library&deck=undefined").deckId, undefined);
+});
+
+test("review session round-trips in tab storage and stays isolated by user", () => {
+  const values = new Map<string, string>();
+  const sessionStorage = {
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => values.set(key, value),
+    removeItem: (key: string) => values.delete(key),
+  };
+  const originalWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+  Object.defineProperty(globalThis, "window", {
+    configurable: true,
+    value: { sessionStorage },
+  });
+  try {
+    const session: ReviewSession = {
+      id: randomUUID(),
+      originSearch: "?view=library&deck=deck-1&group=grp-1",
+      mode: "fsrs",
+      label: "",
+      queue: [
+        { id: "q-first", studyVersion: 0 },
+        { id: "q-second", studyVersion: 3 },
+      ],
+      index: 1,
+      results: [{ questionId: "q-first", rating: 3 }],
+      eventId: randomUUID(),
+      revealedRevision: 2,
+    };
+    saveReviewSession(alice.id, session);
+    assert.deepEqual(readReviewSession(alice.id), session);
+    assert.equal(readReviewSession(bob.id), null);
+    saveReviewSession(alice.id, { ...session, index: 9 });
+    assert.equal(readReviewSession(alice.id), null);
+    saveReviewSession(alice.id, null);
+    assert.equal(values.size, 0);
+  } finally {
+    if (originalWindow) Object.defineProperty(globalThis, "window", originalWindow);
+    else Reflect.deleteProperty(globalThis, "window");
+  }
 });
 
 test("decks edit updates color with optimistic lock and stays backward-compatible", async () => {

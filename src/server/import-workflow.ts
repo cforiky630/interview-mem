@@ -655,7 +655,14 @@ export async function commitImport(userId: string, data: CommitRequest) {
       );
       if (saved.length !== current.length)
         throw new AppError(409, "这批内容已按另一份预览保存，请刷新资料库。");
-      return sumResults(saved);
+      const result = sumResults(saved);
+      const imported = await tx
+        .select({ id: questions.id })
+        .from(questions)
+        .where(and(eq(questions.ownerId, userId), inArray(questions.importId, batchIds)));
+      const questionIds = imported.map(({ id }) => id);
+      if (result.updated && data.replace) questionIds.push(data.replace.id);
+      return { ...result, questionIds: questionIds.sort() };
     }
     if (current.some((source) => source.status !== "draft" || !source.preview))
       throw new AppError(409, "请先解析并检查预览。");
@@ -810,6 +817,7 @@ export async function commitImport(userId: string, data: CommitRequest) {
     const results = new Map(
       batchIds.map((id) => [id, { added: 0, duplicates: 0 } as ImportResult]),
     );
+    const questionIds: string[] = [];
     const normalize = (title: string) => title.trim().replace(/\s+/g, " ");
     const targetFolderList = [...existingTargetFolders];
     const nonNullTargetFolders = targetFolderList.filter(
@@ -958,6 +966,7 @@ export async function commitImport(userId: string, data: CommitRequest) {
             ),
           );
         result.updated = 1;
+        questionIds.push(sourceQuestion.id);
         hashes.add(itemHash);
         if (hasAnswer) globalAnsweredHashes.add(itemHash);
         if (inputType === "questions") names.add(title);
@@ -965,8 +974,9 @@ export async function commitImport(userId: string, data: CommitRequest) {
       }
       const ts = new Date(baseMs + insertSeq++);
       const position = await allocatePosition(targetFolderId);
+      const id = crypto.randomUUID();
       await tx.insert(questions).values({
-        id: crypto.randomUUID(),
+        id,
         deckId: targetFolderId,
         position,
         ownerId: userId,
@@ -981,6 +991,7 @@ export async function commitImport(userId: string, data: CommitRequest) {
         updatedAt: ts,
       });
       result.added++;
+      questionIds.push(id);
       hashes.add(itemHash);
       if (hasAnswer) globalAnsweredHashes.add(itemHash);
       if (inputType === "questions") names.add(title);
@@ -1012,7 +1023,7 @@ export async function commitImport(userId: string, data: CommitRequest) {
         .set({ updatedAt: new Date() })
         .where(inArray(decks.id, [...touchedFolderIds]));
     }
-    return sumResults(results.values());
+    return { ...sumResults(results.values()), questionIds: questionIds.sort() };
   });
 }
 

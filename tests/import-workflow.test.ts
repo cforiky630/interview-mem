@@ -173,12 +173,16 @@ test("batch import keeps distinct relative sources and commits selected files to
     commit.POST(request(alice, "/api/import/commit", { batches })),
     commit.POST(request(alice, "/api/import/commit", { batches })),
   ]);
-  for (const response of responses) {
-    assert.equal(response.status, 200);
-    assert.deepEqual(await response.json(), { added: 2, duplicates: 1 });
-  }
   const saved = (await state(alice)).questions;
   assert.equal(saved.length, 2);
+  for (const response of responses) {
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), {
+      added: 2,
+      duplicates: 1,
+      questionIds: saved.map(({ id }) => id).sort(),
+    });
+  }
   for (const [index, material] of sources.slice(0, 2).entries()) {
     const card = saved.find(
       (q) => q.title === previews[index].questions[0].title,
@@ -286,13 +290,13 @@ test("import preview, explicit commit, retries, provenance and trash preserve pr
     commit.POST(request(alice, "/api/import/commit", reviewed)),
     commit.POST(request(alice, "/api/import/commit", reviewed)),
   ]);
-  for (const r of saved) {
-    assert.equal(r.status, 200);
-    assert.deepEqual(await r.json(), { added: 1, duplicates: 0 });
-  }
   let current = await state(alice);
   assert.equal(current.questions.length, 1);
   const question = current.questions[0];
+  for (const r of saved) {
+    assert.equal(r.status, 200);
+    assert.deepEqual(await r.json(), { added: 1, duplicates: 0, questionIds: [question.id] });
+  }
   // Text decoding by PGlite can strip a leading BOM; the provenance endpoint uses JSON to retain it.
   const original = await source.GET(
     request(alice, `/api/questions/source?questionId=${question.id}`),

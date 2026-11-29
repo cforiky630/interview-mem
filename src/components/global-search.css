@@ -1,0 +1,117 @@
+.dialog-content.global-search-dialog {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  width: min(740px, calc(100vw - 32px));
+}
+
+.global-search-body {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+  min-height: 0;
+  padding: 0 20px 16px;
+}
+
+.global-search-page .global-search-body {
+  padding: 0;
+}
+
+.global-search-body .library-search-box {
+  flex: none;
+  min-width: 0;
+  min-block-size: 44px;
+}
+
+.global-search-body input::-webkit-search-cancel-button {
+  display: none;
+}
+
+.global-search-filters {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.global-search-filters > .muted {
+  margin-inline-start: auto;
+  font-size: 0.78rem;
+}
+
+.global-search-results {
+  min-height: 0;
+  padding: 0;
+  margin: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  list-style: none;
+  border-block: 1px solid var(--border);
+}
+
+.global-search-results > li + li {
+  border-block-start: 1px solid var(--border-subtle);
+}
+
+.global-search-result {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(84px, 30%);
+  align-items: start;
+  gap: 12px;
+  width: 100%;
+  padding: 10px 8px;
+  text-align: start;
+  border-radius: var(--radius-xs);
+}
+
+.global-search-result:hover,
+.global-search-result:focus-visible {
+  background: var(--hover);
+}
+
+.global-search-match {
+  min-width: 0;
+}
+
+.global-search-match-title {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+
+.global-search-match-title > strong {
+  overflow-wrap: anywhere;
+}
+
+.global-search-match > small {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  color: var(--muted);
+}
+
+.global-search-location {
+  color: var(--muted);
+  font-size: 0.78rem;
+  text-align: end;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+
+.global-search-match mark {
+  background: var(--accent-soft);
+  color: var(--accent-dark);
+  border-radius: 2px;
+}
+
+.global-search-empty {
+  margin: 6px 0;
+}
+
+.global-search-body > .button {
+  align-self: center;
+}

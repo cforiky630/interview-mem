@@ -18,10 +18,10 @@ import {
   Star,
   Inbox,
   History,
-  Search,
   LogOut,
   Menu,
   Loader2,
+  Search,
   Cloud,
   RefreshCw,
   Upload,
@@ -41,20 +41,23 @@ import {
   applyDeckUpdate,
   dismissDeckUpdate,
 } from "@/lib/client";
-import {
-  CONCEPT_ROOT_LABEL,
-  buildConceptFolderIndex,
-} from "@/lib/concepts";
+import { buildConceptFolderIndex } from "@/lib/concepts";
 import { clampAiDockWidth } from "@/lib/ai-stream";
 import { useDeviceProfile } from "@/lib/device-profile";
 import {
   ROOT_FOLDER_LABEL,
   buildFolderIndex,
+  folderQuestionScope,
   recordRecentQuestionId,
 } from "@/lib/folders";
 import type { QuestionView, DeckView } from "@/lib/types";
 import { cn, createUuid } from "@/lib/utils";
 import { buildReviewQueue, isQuestionReviewable } from "@/lib/review-queue";
+import {
+  readReviewSession,
+  saveReviewSession,
+  type ReviewSession,
+} from "@/lib/review-session";
 import { extractNoteAliases, normalizedNoteTitle } from "@/lib/markdown-source";
 import {
   practiceDraftKey,
@@ -155,6 +158,9 @@ const ConceptsView = dynamic(
 );
 const AiAnswerDialog = dynamic(() =>
   import("./ai-answer-dialog").then((m) => m.AiAnswerDialog),
+);
+const GlobalSearch = dynamic(() =>
+  import("./global-search").then((module) => module.GlobalSearch),
 );
 const CreateFolderDialog = dynamic(() =>
   import("./folder-dialogs").then((m) => m.CreateFolderDialog),
@@ -350,12 +356,12 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
   const [quickView, setQuickView] = useState<LibraryQuickView | null>(() =>
     initialRoute.current?.view === "library"
       ? (initialRoute.current.quickView ?? null)
-      : null,
+      : (initialRoute.current?.originQuickView ?? null),
   );
   const [subGroupId, setSubGroupId] = useState<string | null>(() =>
     initialRoute.current?.view === "library"
       ? (initialRoute.current.groupId ?? null)
-      : null,
+      : (initialRoute.current?.originGroupId ?? null),
   );
   const [conceptFolderId, setConceptFolderId] = useState<string | null>(() =>
     initialRoute.current?.view === "concepts"
@@ -450,7 +456,9 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
     question: QuestionView;
     action: "delete" | "move";
   } | null>(null);
-  const [searchToken, setSearchToken] = useState(0);
+  const [globalSearchOpen, setGlobalSearchOpen] = useState<boolean | null>(null);
+  const mobileSearchOpen =
+    device.isMobileShell && view === "today" && globalSearchOpen === true;
   const [aiMode, setAiMode] = useState<AiIslandMode>("collapsed");
   const [aiDockWidth, setAiDockWidth] = useState<number | null>(null);
   const [aiDockResizing, setAiDockResizing] = useState(false);
@@ -459,7 +467,6 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
   const triggerSeq = useRef(0);
   const [aiBusy, setAiBusy] = useState(false);
   const [aiUnread, setAiUnread] = useState(false);
-  const [reviewRevealed, setReviewRevealed] = useState(false);
   const [confirmState, setConfirmState] = useState<{
     open: boolean;
     title: string;
@@ -469,12 +476,7 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
     action: () => void | Promise<void>;
   } | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
-  const origin = useRef<{
-    view: View;
-    deckId?: string | null;
-    quickView?: LibraryQuickView | null;
-    conceptFolderId?: string | null;
-  }>({
+  const origin = useRef<RouteState>({
     view: initialRoute.current.originView ?? "library",
     ...(initialRoute.current.originDeckId !== undefined
       ? { deckId: initialRoute.current.originDeckId }
@@ -482,48 +484,82 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
     ...(initialRoute.current.originQuickView
       ? { quickView: initialRoute.current.originQuickView }
       : {}),
+    ...(initialRoute.current.originGroupId
+      ? { groupId: initialRoute.current.originGroupId }
+      : {}),
     ...(initialRoute.current.originConceptFolderId
       ? { conceptFolderId: initialRoute.current.originConceptFolderId }
       : {}),
+    ...(initialRoute.current.originReviewSessionId
+      ? { reviewSessionId: initialRoute.current.originReviewSessionId }
+      : {}),
   });
-  const reviewOrigin = useRef<{
-    view: View;
-    deckId?: string | null;
-    questionId?: string | null;
-  }>({ view: "today" });
-  const [queue, setQueue] = useState<Pick<QuestionView, "id" | "studyVersion">[]>(
-    [],
+  const [reviewSession, setReviewSession] = useState(() =>
+    readReviewSession(sessionId),
   );
-  const queueLength = useRef(0);
-  queueLength.current = queue.length;
-  const [reviewSessionActive, setReviewSessionActive] = useState(false);
-  const [reviewMode, setReviewMode] = useState<"fsrs" | "cram">("fsrs");
-  const [cramLabel, setCramLabel] = useState("");
-  const [reviewIndex, setReviewIndex] = useState(0);
+  const [reviewRouteId, setReviewRouteId] = useState(
+    initialRoute.current.reviewSessionId,
+  );
+  const currentSession =
+    reviewSession?.id === reviewRouteId ? reviewSession : null;
+  const reviewSessionActive = Boolean(currentSession);
+  const reviewOrigin = currentSession
+    ? parseRouteFromSearch(currentSession.originSearch)
+    : null;
+  const canResumeReview =
+    !!reviewSession && reviewSession.index < reviewSession.queue.length;
   const [activeReview, setActiveReview] = useState<{
+    sessionId: string;
     index: number;
     question: QuestionView;
   }>();
-  const [ratings, setRatings] = useState<number[]>([]);
-  const [reviewResults, setReviewResults] = useState<
-    { question: QuestionView; rating: number }[]
-  >([]);
   const [reviewBusy, setReviewBusy] = useState(false);
   const grading = useRef(false);
-  const eventId = useRef(createUuid());
+  const queueQuestion = currentSession?.queue[currentSession.index];
+  const latestReview = queueQuestion
+    ? data?.questions.find((question) => question.id === queueQuestion.id)
+    : undefined;
+  const heldReview =
+    currentSession &&
+    activeReview?.sessionId === currentSession.id &&
+    activeReview.index === currentSession.index
+      ? activeReview.question
+      : undefined;
+  const canStartReview =
+    latestReview &&
+    isQuestionReviewable(latestReview) &&
+    (currentSession?.mode === "cram" ||
+      latestReview.studyVersion === queueQuestion?.studyVersion);
+  const reviewSnapshot = heldReview ?? (canStartReview ? latestReview : undefined);
+  const reviewRevealed =
+    !!reviewSnapshot && currentSession?.revealedRevision === reviewSnapshot.revision;
+  if (view === "review" && currentSession && !heldReview && reviewSnapshot) {
+    setActiveReview({
+      sessionId: currentSession.id,
+      index: currentSession.index,
+      question: reviewSnapshot,
+    });
+  }
+  useEffect(() => {
+    saveReviewSession(sessionId, reviewSession);
+  }, [sessionId, reviewSession]);
+
   const pageKey =
     view === "question"
       ? `question:${questionId}`
       : view === "review"
-        ? reviewSessionActive
-          ? `review:${reviewIndex}:${queue[reviewIndex]?.id ?? "done"}`
+        ? currentSession
+          ? `review:${currentSession.id}:${currentSession.index}`
           : "review:hub"
         : view === "library"
           ? `library:${quickView ? `quick:${quickView}` : deckId ? `folder:${deckId}${subGroupId ? `:group:${subGroupId}` : ""}` : "root"}`
           : view === "concepts"
             ? `concepts:${conceptFolderId ?? "root"}`
             : view;
-  const rememberScroll = usePageScroll(pageKey, !!data);
+  const rememberScroll = usePageScroll(
+    mobileSearchOpen ? "today:search" : pageKey,
+    !!data,
+  );
 
   // Legacy URL compatibility: if ?group=<gid> points to a migrated owned subfolder, open it directly as folderId.
   useEffect(() => {
@@ -610,8 +646,6 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
   }, [sidebarOpen]);
   const viewRef = useRef(view);
   viewRef.current = view;
-  const deckIdRef = useRef(deckId);
-  deckIdRef.current = deckId;
   useEffect(() => {
     function openLinkedNote(event: Event) {
       const target = (event as CustomEvent<unknown>).detail;
@@ -643,24 +677,7 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
         );
         return;
       }
-      if (viewRef.current !== "question") {
-        origin.current = { view: viewRef.current, deckId: deckIdRef.current };
-      }
-      setReadingIds([]);
-      changePage(
-        "question",
-        () => {
-          setQuestionId(matches[0].id);
-        },
-        {
-          route: {
-            view: "question",
-            questionId: matches[0].id,
-            originView: origin.current.view,
-            originDeckId: origin.current.deckId,
-          },
-        },
-      );
+      openQuestionRef.current(matches[0], []);
     }
     window.addEventListener("shiyi:open-note", openLinkedNote);
     return () => window.removeEventListener("shiyi:open-note", openLinkedNote);
@@ -689,9 +706,37 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
       );
     }
   }, [sessionId]);
+  const restoreRoute = useCallback((next: RouteState) => {
+    setReviewRouteId(next.reviewSessionId);
+    setCatalogAuthorId(next.view === "catalog" ? (next.authorId ?? null) : null);
+    if (next.view === "library") {
+      setDeckId(next.deckId ?? null);
+      setQuickView(next.quickView ?? null);
+      setSubGroupId(next.groupId ?? null);
+    } else if (next.view === "concepts") {
+      setConceptFolderId(next.conceptFolderId ?? null);
+      setFocusConceptId(next.conceptId ?? null);
+      if (next.conceptId) setFocusConceptNonce((n) => n + 1);
+    } else if (next.view === "question") {
+      origin.current = {
+        view: next.originView ?? "library",
+        deckId: next.originDeckId,
+        quickView: next.originQuickView,
+        groupId: next.originGroupId,
+        conceptFolderId: next.originConceptFolderId,
+        reviewSessionId: next.originReviewSessionId,
+      };
+      setDeckId(next.originDeckId);
+      setQuickView(next.originQuickView ?? null);
+      setSubGroupId(next.originGroupId ?? null);
+      setConceptFolderId(next.originConceptFolderId ?? null);
+      setQuestionId(next.questionId ?? null);
+    }
+  }, []);
   useEffect(() => {
     function onPopState() {
       setSidebarOpen(false);
+      setGlobalSearchOpen((open) => (open === null ? null : false));
       const shared = extractSubscribeParam(window.location.search);
       const author = extractAuthorParam(window.location.search);
       if (shared) {
@@ -699,7 +744,7 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
         setCatalogAuthorId(author);
         setNavigationTarget("catalog");
         startTransition(() => {
-          setReviewSessionActive(false);
+          setReviewRouteId(undefined);
           setView("catalog");
         });
         return;
@@ -708,41 +753,13 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
       const next = parseRouteFromSearch(window.location.search);
       setNavigationTarget(next.view);
       startTransition(() => {
-        if (next.view !== "review" || queueLength.current === 0) {
-          setReviewSessionActive(false);
-        }
-        if (next.view === "catalog") {
-          setCatalogAuthorId(next.authorId ?? null);
-        } else {
-          setCatalogAuthorId(null);
-        }
-        if (next.view === "library") {
-          setDeckId(next.deckId ?? null);
-          setQuickView(next.quickView ?? null);
-          setSubGroupId(next.groupId ?? null);
-        } else if (next.view === "concepts") {
-          setConceptFolderId(next.conceptFolderId ?? null);
-          setFocusConceptId(next.conceptId ?? null);
-          if (next.conceptId) {
-            setFocusConceptNonce((n) => n + 1);
-          }
-        } else if (next.view === "question") {
-          origin.current = {
-            view: next.originView ?? "library",
-            deckId: next.originDeckId,
-            quickView: next.originQuickView ?? null,
-            conceptFolderId: next.originConceptFolderId ?? null,
-          };
-          setDeckId(next.originDeckId);
-          setQuickView(next.originQuickView ?? null);
-          setQuestionId(next.questionId ?? null);
-        }
+        restoreRoute(next);
         setView(next.view);
       });
     }
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
-  }, []);
+  }, [restoreRoute]);
   useEffect(() => {
     setAppearanceSession(sessionId);
     return () => {
@@ -770,41 +787,7 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
     onCloseAi: () => setAiMode("collapsed"),
     onCloseSidebar: () => setSidebarOpen(false),
     onToggleSettings: toggleSettings,
-    onQuickSearch: (viaSlash) => {
-      if (viaSlash && viewRef.current === "library") {
-        (
-          document.querySelector(
-            "input[aria-label='搜索题目']",
-          ) as HTMLInputElement | null
-        )?.focus();
-        return;
-      }
-      if (viaSlash && viewRef.current === "concepts") {
-        (
-          document.querySelector(
-            "input[aria-label='搜索概念']",
-          ) as HTMLInputElement | null
-        )?.focus();
-        return;
-      }
-      changePage(
-        "library",
-        () => {
-          setDeckId(undefined);
-          setSearchToken((n) => n + 1);
-        },
-        { route: { view: "library" } },
-      );
-      setTimeout(
-        () =>
-          (
-            document.querySelector(
-              "input[aria-label='搜索题目']",
-            ) as HTMLInputElement
-          )?.focus(),
-        70,
-      );
-    },
+    onQuickSearch: focusCurrentSearch,
   });
   const toggleAi = useCallback((open?: boolean) => {
     setAiMode((current) => {
@@ -827,10 +810,6 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
   );
   const aiHiddenInReview =
     view === "review" && reviewSessionActive && !reviewRevealed;
-  const queueCardId = queue[reviewIndex]?.id;
-  useEffect(() => {
-    setReviewRevealed(false);
-  }, [view, reviewIndex, queueCardId]);
   useEffect(() => {
     if (aiHiddenInReview && aiMode !== "collapsed") {
       setAiMode("collapsed");
@@ -878,7 +857,6 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
     changePage(
       next,
       () => {
-        setReviewSessionActive(false);
         if (
           next === "library" ||
           next === "favorites" ||
@@ -912,7 +890,6 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
     changePage(
       "concepts",
       () => {
-        setReviewSessionActive(false);
         setConceptFolderId(normalized);
         setFocusConceptId(null);
       },
@@ -928,7 +905,6 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
   function openConcept(conceptId: string) {
     const targetFolderId =
       data?.concepts?.find((c) => c.id === conceptId)?.folderId ?? null;
-    setReviewSessionActive(false);
     setFocusConceptId(conceptId);
     setFocusConceptNonce((n) => n + 1);
     changePage(
@@ -958,6 +934,8 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
     setNavigationTarget(next);
     // 导航反馈先提交，长文的 Markdown 渲染可被下一次触控打断。
     startTransition(() => {
+      if (globalSearchOpen) setGlobalSearchOpen(false);
+      setReviewRouteId(options?.route?.reviewSessionId);
       prepare?.();
       setView(next);
     });
@@ -968,7 +946,6 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
     changePage(
       "library",
       () => {
-        setReviewSessionActive(false);
         setDeckId(normalized);
         setQuickView(null);
         setSubGroupId(normalizedSub);
@@ -989,7 +966,6 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
     changePage(
       "library",
       () => {
-        setReviewSessionActive(false);
         setSubGroupId(normalizedSub);
       },
       {
@@ -1005,7 +981,6 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
     changePage(
       "library",
       () => {
-        setReviewSessionActive(false);
         setQuickView(nextQuick);
         setDeckId(null);
         setSubGroupId(null);
@@ -1020,12 +995,19 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
     setSidebarOpen(false);
   }
   function openQuestion(
-    question: QuestionView,
+    question: Pick<QuestionView, "id">,
     orderedIds?: string[],
     historyMode: "push" | "replace" = "push",
   ) {
     if (view !== "question") {
-      origin.current = { view, deckId, quickView, conceptFolderId };
+      origin.current = {
+        view,
+        deckId,
+        quickView: quickView ?? undefined,
+        groupId: subGroupId ?? undefined,
+        conceptFolderId,
+        reviewSessionId: currentSession?.id,
+      };
     }
     if (orderedIds !== undefined) {
       setReadingIds(orderedIds);
@@ -1035,7 +1017,6 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
     changePage(
       "question",
       () => {
-        setReviewSessionActive(false);
         setQuestionId(question.id);
       },
       {
@@ -1045,6 +1026,8 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
           questionId: question.id,
           originView: origin.current.view,
           originDeckId: origin.current.deckId,
+          originGroupId: origin.current.groupId,
+          originReviewSessionId: origin.current.reviewSessionId,
           ...(origin.current.quickView
             ? { originQuickView: origin.current.quickView }
             : {}),
@@ -1055,6 +1038,10 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
         },
       },
     );
+  }
+  function returnToQuestionOrigin() {
+    const route = origin.current;
+    changePage(route.view, () => restoreRoute(route), { route });
   }
   const openQuestionRef = useRef(openQuestion);
   openQuestionRef.current = openQuestion;
@@ -1086,94 +1073,103 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
   const handleOpenConceptQuestion = useCallback((q: QuestionView) => {
     openQuestionRef.current(q, []);
   }, []);
-  function startReview(targetDeck?: string, single?: QuestionView) {
+  function beginReview(
+    questions: QuestionView[],
+    mode: ReviewSession["mode"],
+    label = "",
+  ) {
+    const nextSession: ReviewSession = {
+      id: createUuid(),
+      originSearch: currentSession?.originSearch ?? window.location.search,
+      mode,
+      label,
+      queue: questions.map(({ id, studyVersion }) => ({ id, studyVersion })),
+      index: 0,
+      results: [],
+      eventId: createUuid(),
+      revealedRevision: null,
+    };
+    changePage(
+      "review",
+      () => {
+        setReviewSession(nextSession);
+        setActiveReview(undefined);
+      },
+      {
+        replace: !!currentSession,
+        route: { view: "review", reviewSessionId: nextSession.id },
+      },
+    );
+    setSidebarOpen(false);
+  }
+
+  function startReview(
+    targetDeck?: string,
+    single?: QuestionView,
+    targetGroup?: string | null,
+  ) {
     if (!data) return;
-    if (
-      view === "review" &&
-      reviewSessionActive &&
-      !targetDeck &&
-      !single &&
-      queue[reviewIndex]
-    ) {
-      if (navigationTarget !== "review") {
-        changePage("review", undefined, { replace: true, route: { view: "review" } });
-      }
-      setSidebarOpen(false);
+    if (single) {
+      beginReview([single], "fsrs");
       return;
     }
-    if (view !== "review" || !reviewSessionActive) {
-      reviewOrigin.current = { view, deckId, questionId };
-    }
-    let subtreeDeckIds: Set<string> | undefined;
-    if (targetDeck) {
-      const folderIndex = buildFolderIndex(data.decks);
-      const target = folderIndex.byId.get(targetDeck);
-      if (target && target.isOwner) {
-        const owned = folderIndex.subtreeOwnedIds(targetDeck);
-        subtreeDeckIds = new Set<string>(owned);
-        for (const fid of owned) {
-          for (const sub of folderIndex.subscriptionsByFolder.get(fid) ?? []) {
-            subtreeDeckIds.add(sub.id);
-          }
-        }
-      } else {
-        subtreeDeckIds = new Set<string>([targetDeck]);
-      }
-    }
-    const { queue: builtQueue } = buildReviewQueue(data.questions, {
+    const scope = targetDeck
+      ? folderQuestionScope(buildFolderIndex(data.decks), targetDeck, targetGroup)
+      : {};
+    const { queue } = buildReviewQueue(data.questions, {
       dailyNewLimit: data.settings.dailyNewLimit,
       newLearnedToday: data.stats.newLearnedToday,
-      ...(subtreeDeckIds ? { deckIds: subtreeDeckIds } : {}),
+      ...scope,
     });
-    setReviewRevealed(false);
-    setReviewMode("fsrs");
-    setCramLabel("");
-    setReviewResults([]);
-    changePage(
-      "review",
-      () => {
-        setReviewSessionActive(true);
-        setQueue(
-          (single ? [single] : builtQueue).map(({ id, studyVersion }) => ({
-            id,
-            studyVersion,
-          })),
-        );
-        setActiveReview(undefined);
-        setReviewIndex(0);
-        setRatings([]);
-      },
-      { replace: view === "review", route: { view: "review" } },
-    );
-    setSidebarOpen(false);
-    eventId.current = createUuid();
-    rememberScroll();
+    beginReview(queue, "fsrs");
   }
+
   function startCram(items: QuestionView[], label: string) {
-    if (!data) return;
-    if (view !== "review" || !reviewSessionActive) {
-      reviewOrigin.current = { view, deckId, questionId };
-    }
-    const cramList = items.filter(isQuestionReviewable);
-    setReviewRevealed(false);
-    setReviewMode("cram");
-    setCramLabel(label);
-    setReviewResults([]);
-    changePage(
-      "review",
-      () => {
-        setReviewSessionActive(true);
-        setQueue(cramList.map(({ id, studyVersion }) => ({ id, studyVersion })));
-        setActiveReview(undefined);
-        setReviewIndex(0);
-        setRatings([]);
-      },
-      { replace: view === "review", route: { view: "review" } },
-    );
-    setSidebarOpen(false);
-    eventId.current = createUuid();
-    rememberScroll();
+    beginReview(items.filter(isQuestionReviewable), "cram", label);
   }
+
+  function resumeReview() {
+    if (!reviewSession || !canResumeReview) return;
+    const route: RouteState = { view: "review", reviewSessionId: reviewSession.id };
+    changePage("review", undefined, { route });
+    setSidebarOpen(false);
+  }
+
+  function finishReview(route: RouteState = reviewOrigin ?? { view: "today" }) {
+    changePage(
+      route.view,
+      () => {
+        setReviewSession(null);
+        setActiveReview(undefined);
+        restoreRoute(route);
+      },
+      { replace: true, route },
+    );
+  }
+
+  function updateReviewSession(
+    session: ReviewSession,
+    update: (current: ReviewSession) => ReviewSession,
+  ) {
+    setReviewSession((current) =>
+      current?.eventId === session.eventId ? update(current) : current,
+    );
+  }
+
+  function advanceReview(session: ReviewSession, index: number, rating?: number) {
+    const eventId = createUuid();
+    const questionId = session.queue[session.index].id;
+    updateReviewSession(session, (current) => ({
+      ...current,
+      index,
+      eventId,
+      revealedRevision: null,
+      results: rating === undefined
+        ? current.results
+        : [...current.results, { questionId, rating }],
+    }));
+  }
+
   async function favorite(question: QuestionView) {
     await mutate("/api/questions", {
       action: "favorite",
@@ -1181,40 +1177,22 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
       favorite: !question.favorite,
     });
   }
-  const queueQuestion = queue[reviewIndex];
-  const latestReview = data?.questions.find(
-    (question) => question.id === queueQuestion?.id,
-  );
-  const heldReview =
-    activeReview?.index === reviewIndex &&
-    activeReview.question.id === queueQuestion?.id
-      ? activeReview.question
-      : undefined;
-  const canStartReview =
-    latestReview &&
-    isQuestionReviewable(latestReview) &&
-    (reviewMode === "cram" ||
-      latestReview.studyVersion === queueQuestion?.studyVersion);
-  const reviewSnapshot = heldReview ?? (canStartReview ? latestReview : undefined);
-  if (view === "review" && reviewSessionActive && !heldReview && reviewSnapshot) {
-    // Capture the card when it first renders as the active attempt.
-    setActiveReview({ index: reviewIndex, question: reviewSnapshot });
-  }
-
   function confirmReviewRevision(nextAction: "提交评分" | "使用 AI 点评") {
-    const pendingEventId = eventId.current;
+    if (!currentSession) return;
     setConfirmState({
       open: true,
       title: "题目已有更新",
       description: `本次作答已保留。请切换到新版并重新对照参考答案，再${nextAction}。`,
       confirmLabel: "切换到新版",
       action: () => {
-        if (viewRef.current !== "review" || eventId.current !== pendingEventId) {
-          return;
-        }
+        if (viewRef.current !== "review") return;
+        const eventId = createUuid();
         setActiveReview(undefined);
-        setReviewRevealed(false);
-        eventId.current = createUuid();
+        updateReviewSession(currentSession, (state) => ({
+          ...state,
+          revealedRevision: null,
+          eventId,
+        }));
       },
     });
   }
@@ -1232,63 +1210,42 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
   }
 
   async function grade(rating: number, answer = "") {
-    if (grading.current || isNavigating) return;
+    if (!currentSession || !reviewSnapshot || grading.current || isNavigating) return;
+    const session = currentSession;
     const q = reviewSnapshot;
-    if (!q) return;
-    const latest = latestReview;
-    if (reviewMode === "cram") {
-      if (data) {
-        clearCardPracticeDrafts(data.user.id, q.id, q.revision, answer);
-      }
-      setRatings((previous) => [...previous, rating]);
-      setReviewResults((previous) => [
-        ...previous,
-        { question: q, rating },
-      ]);
-      setReviewIndex((n) => n + 1);
+    if (session.mode === "cram") {
+      clearCardPracticeDrafts(sessionId, q.id, q.revision, answer);
+      advanceReview(session, session.index + 1, rating);
       rememberScroll();
       return;
     }
     if (
-      !latest ||
-      latest.studyVersion !== q.studyVersion ||
-      !isQuestionReviewable(latest)
+      !latestReview ||
+      latestReview.studyVersion !== q.studyVersion ||
+      !isQuestionReviewable(latestReview)
     ) {
-      toast.info(
-        "这道题的复习进度已在其他页面更新，或题目已不可复习。本次已跳过。",
-      );
-      setReviewIndex((n) => n + 1);
-      eventId.current = createUuid();
+      toast.info("这道题的复习进度已在其他页面更新，或题目已不可复习。本次已跳过。");
+      advanceReview(session, session.index + 1);
       return;
     }
-    if (latest.revision !== q.revision) {
+    if (latestReview.revision !== q.revision) {
       confirmReviewRevision("提交评分");
       return;
     }
-    const submissionId = eventId.current;
     grading.current = true;
     setReviewBusy(true);
     try {
       const result = await mutate("/api/reviews", {
         questionId: q.id,
-        eventId: submissionId,
+        eventId: session.eventId,
         expectedVersion: q.studyVersion,
         questionRevision: q.revision,
         rating,
         answer,
       });
       if (result) {
-        if (data) {
-          clearCardPracticeDrafts(data.user.id, q.id, q.revision, answer);
-        }
-        if (eventId.current !== submissionId) return;
-        setRatings((previous) => [...previous, rating]);
-        setReviewResults((previous) => [
-          ...previous,
-          { question: latest, rating },
-        ]);
-        setReviewIndex((n) => n + 1);
-        eventId.current = createUuid();
+        clearCardPracticeDrafts(sessionId, q.id, q.revision, answer);
+        advanceReview(session, session.index + 1, rating);
         rememberScroll();
       }
     } finally {
@@ -1313,38 +1270,29 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
       : undefined;
   useEffect(() => {
     if (
-      !data ||
-      view !== "review" ||
-      !reviewSessionActive ||
-      !queueQuestion ||
-      currentReview ||
+      !data || view !== "review" || !currentSession || !queueQuestion ||
       reviewBusy
-    )
-      return;
-    const nextAlive = queue.findIndex(
-      (item, idx) =>
-        idx > reviewIndex &&
-        data.questions.some(
-          (question) =>
-            question.id === item.id &&
-            isQuestionReviewable(question) &&
-            (reviewMode === "cram" ||
-              question.studyVersion === item.studyVersion),
-        ),
+    ) return;
+    const { queue, index, mode, eventId } = currentSession;
+    // The server may have accepted a score before the tab could save its next position.
+    const existing = data.recentReviews.find(
+      (result) => result.id === eventId && result.questionId === queueQuestion.id,
     );
-    setReviewIndex(nextAlive >= 0 ? nextAlive : queue.length);
-    eventId.current = createUuid();
-  }, [
-    data,
-    view,
-    reviewSessionActive,
-    queue,
-    reviewIndex,
-    queueQuestion,
-    currentReview,
-    reviewBusy,
-    reviewMode,
-  ]);
+    if (currentReview && !existing) return;
+    if (existing?.questionRevision && existing.answer !== null) {
+      clearCardPracticeDrafts(sessionId, queueQuestion.id, existing.questionRevision, existing.answer);
+    }
+    const questionsById = new Map(
+      data.questions.map((question) => [question.id, question]),
+    );
+    const next = queue.findIndex((item, position) => {
+      if (position <= index) return false;
+      const question = questionsById.get(item.id);
+      return !!question && isQuestionReviewable(question) &&
+        (mode === "cram" || question.studyVersion === item.studyVersion);
+    });
+    advanceReview(currentSession, next >= 0 ? next : queue.length, existing?.rating);
+  }, [data, view, currentSession, queueQuestion, currentReview, reviewBusy, sessionId]);
   if (!data)
     return (
       <div className="app-loading">
@@ -1367,18 +1315,24 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
         )}
       </div>
     );
-  function openQuickSearch() {
-    navigate("library");
-    setSearchToken((n) => n + 1);
-    setTimeout(
-      () =>
-        (
-          document.querySelector(
-            "input[aria-label='搜索题目']",
-          ) as HTMLInputElement
-        )?.focus(),
-      70,
-    );
+  function focusCurrentSearch() {
+    if (!data || isNavigating) return false;
+    if (view === "today" && !mobileSearchOpen) {
+      setGlobalSearchOpen(true);
+      return true;
+    }
+    const label = mobileSearchOpen
+      ? "全局搜索"
+      : view === "concepts"
+        ? "搜索概念"
+        : ["library", "favorites", "inbox", "archived"].includes(view)
+          ? "搜索题目"
+          : null;
+    if (!label) return false;
+    const input = document.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`);
+    if (!input?.getClientRects().length || input.disabled) return false;
+    input.focus();
+    return true;
   }
   function signOutPrompt() {
     setConfirmState({
@@ -1412,8 +1366,10 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
           if (origin.current.view === "inbox") return q.needsEditing;
           if (origin.current.deckId === null)
             return q.isOwner && q.deckId === null;
-          if (origin.current.deckId !== undefined)
-            return q.deckId === origin.current.deckId;
+          if (origin.current.deckId !== undefined) {
+            return q.deckId === origin.current.deckId &&
+              (!origin.current.groupId || q.groupId === origin.current.groupId);
+          }
           return true;
         })
       : [];
@@ -1425,17 +1381,24 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
     ...(folderIndex.ownedChildren.get(null) ?? []),
     ...(folderIndex.subscriptionsByFolder.get(null) ?? []),
   ];
-  const weakQuestions = Array.from(
-    new Map(
-      reviewResults
-        .filter((r) => r.rating <= 2)
-        .map((r) => {
-          const latest =
-            data.questions.find((q) => q.id === r.question.id) ?? r.question;
-          return [latest.id, latest] as const;
-        }),
-    ).values(),
-  ).filter((q) => !q.archived && q.answer.trim());
+  const weakIds = new Set(
+    currentSession?.results.filter((r) => r.rating <= 2).map((r) => r.questionId),
+  );
+  const weakQuestions = Array.from(weakIds, (id) => data.questions.find((q) => q.id === id))
+    .filter((q): q is QuestionView => !!q && isQuestionReviewable(q));
+  const returnLabels: Partial<Record<View, string>> = {
+    question: "返回原题",
+    library: reviewOrigin?.deckId ? "返回文件夹" : "返回资料",
+    review: "返回复习中心",
+    concepts: "返回概念",
+    history: "返回记录",
+    catalog: "返回发现资料",
+    inbox: "返回待整理",
+    favorites: "返回收藏",
+  };
+  const reviewReturnLabel = returnLabels[reviewOrigin?.view ?? "today"] ?? "回到今日";
+  const reviewResumeLabel = reviewSession?.mode === "cram" ? "继续本轮突击" : "继续本轮复习";
+  const resumableReview = canResumeReview ? { label: reviewResumeLabel, open: resumeReview } : undefined;
   const libraryView = view === "question" ? origin.current.view : view;
   const activeNavView = view === "question" ? origin.current.view : view;
   const activeDeckId = view === "question" ? origin.current.deckId : deckId;
@@ -1496,6 +1459,7 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
         "app-shell",
         isReaderView && "mobile-reader-active",
         isImmersiveMobile && "mobile-immersive",
+        mobileSearchOpen && "mobile-global-search-open",
         aiMode === "docked" && !aiHiddenInReview && "ai-pushed",
         aiDockResizing && "ai-resizing",
       )}
@@ -1592,14 +1556,6 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
             <X size={18} />
           </button>
         </div>
-        <button
-          className="sidebar-search"
-          onClick={openQuickSearch}
-        >
-          <Search size={16} />
-          <span>搜索题目</span>
-          <kbd>Ctrl K</kbd>
-        </button>
         <nav className="primary-nav">
           {nav.map(({ id, label, icon: Icon, count }) => (
             <button
@@ -1765,103 +1721,18 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
             <span className="topbar-breadcrumb">
               {displayedView === "today" ? (
                 <strong>今日</strong>
-              ) : displayedView === "concepts" && activeConceptFolderObj ? (
-                <>
-                  <button
-                    type="button"
-                    className="topbar-crumb-link"
-                    onClick={() => openConceptFolder(null)}
-                  >
-                    {CONCEPT_ROOT_LABEL}
-                  </button>
-                  <span className="topbar-crumb-sep" aria-hidden="true">
-                    /
-                  </span>
-                  <strong>{activeConceptFolderObj.title}</strong>
-                </>
               ) : displayedView === "concepts" ? (
                 <strong>概念</strong>
-              ) : displayedView === "library" && effectiveQuickView ? (
-                <>
-                  <button
-                    type="button"
-                    className="topbar-crumb-link"
-                    onClick={() => openDeck(null)}
-                  >
-                    {ROOT_FOLDER_LABEL}
-                  </button>
-                  <span className="topbar-crumb-sep" aria-hidden="true">
-                    /
-                  </span>
-                  <strong>
-                    {
-                      {
-                        recent: "最近打开",
-                        favorites: "收藏",
-                        inbox: "待补答案",
-                        duplicates: "重复内容",
-                        archived: "已归档",
-                        trash: "回收站",
-                      }[effectiveQuickView]
-                    }
-                  </strong>
-                </>
-              ) : displayedView === "library" && activeFolderObj ? (
-                <>
-                  <button
-                    type="button"
-                    className="topbar-crumb-link"
-                    onClick={() => openDeck(null)}
-                  >
-                    {ROOT_FOLDER_LABEL}
-                  </button>
-                  <span className="topbar-crumb-sep" aria-hidden="true">
-                    /
-                  </span>
-                  <strong>
-                    {(!activeFolderObj.isOwner &&
-                      subGroupId &&
-                      activeFolderObj.groups.find((g) => g.id === subGroupId)
-                        ?.title) ||
-                      activeFolderObj.title}
-                  </strong>
-                </>
+              ) : displayedView === "library" ? (
+                <strong>{ROOT_FOLDER_LABEL}</strong>
+              ) : displayedView === "favorites" || displayedView === "inbox" || displayedView === "archived" ? (
+                <strong>{{ favorites: "我的收藏", inbox: "待补答案", archived: "已归档" }[displayedView]}</strong>
               ) : displayedView === "question" ? (
                 <>
                   <button
                     type="button"
                     className="topbar-crumb-link"
-                    onClick={() =>
-                      changePage(
-                        origin.current.view,
-                        () => {
-                          setDeckId(origin.current.deckId);
-                          setQuickView(origin.current.quickView ?? null);
-                          if (origin.current.view === "concepts") {
-                            setConceptFolderId(
-                              origin.current.conceptFolderId ?? null,
-                            );
-                          }
-                        },
-                        {
-                          route: {
-                            view: origin.current.view,
-                            ...(origin.current.view === "library" &&
-                            origin.current.quickView
-                              ? { quickView: origin.current.quickView }
-                              : origin.current.view === "library"
-                                ? { deckId: origin.current.deckId }
-                                : origin.current.view === "concepts" &&
-                                    origin.current.conceptFolderId
-                                  ? {
-                                      conceptFolderId:
-                                        origin.current.conceptFolderId,
-                                    }
-                                  : {}),
-                          },
-                        },
-                      )
-                    }
+                    onClick={returnToQuestionOrigin}
                   >
                     {
                       {
@@ -1883,8 +1754,6 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
                   </span>
                   <strong>{currentQuestion?.folderPath ?? "学习卡"}</strong>
                 </>
-              ) : displayedView === "library" ? (
-                <strong>{ROOT_FOLDER_LABEL}</strong>
               ) : (
                 <>
                   <button
@@ -1900,9 +1769,6 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
                   <strong>
                     {
                       {
-                        favorites: "我的收藏",
-                        inbox: "待整理",
-                        archived: "已归档",
                         review: reviewSessionActive ? "答题" : "复习中心",
                         catalog: "发现资料",
                         history: "回顾记录",
@@ -1932,14 +1798,17 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
                 {pending ? "正在同步" : syncError ? "连接中断" : "已同步"}
               </span>
             </span>
-            <button
-              type="button"
-              className="icon-button mobile-search-trigger"
-              aria-label="搜索题目"
-              onClick={openQuickSearch}
-            >
-              <Search size={18} />
-            </button>
+            {device.isMobileShell && displayedView === "today" && (
+              <button
+                type="button"
+                className="icon-button"
+                aria-label={mobileSearchOpen ? "关闭全局搜索" : "全局搜索"}
+                aria-expanded={mobileSearchOpen}
+                onClick={() => setGlobalSearchOpen(!mobileSearchOpen)}
+              >
+                {mobileSearchOpen ? <X size={18} /> : <Search size={18} />}
+              </button>
+            )}
             {![
               "today",
               "library",
@@ -2030,6 +1899,7 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
           {view === "today" && (
             <Dashboard
               data={data}
+              hidden={mobileSearchOpen}
               onReview={() => startReview()}
               onPractice={(question) => startReview(undefined, question)}
               onCram={startCram}
@@ -2043,7 +1913,7 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
                 }
               }}
               onDeck={openDeck}
-              onImport={() => openImport(null)}
+              onSearch={() => setGlobalSearchOpen(true)}
               onCatalog={() => navigate("catalog")}
               onLibrary={() => navigate("library")}
               onInbox={() => navigate("inbox")}
@@ -2055,6 +1925,19 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
                       ? `已载入 ${result.added} 道示例题，可自由编辑或归档。`
                       : "示例资料已经载入过了。",
                   );
+              }}
+            />
+          )}
+          {globalSearchOpen !== null && (
+            <GlobalSearch
+              open={globalSearchOpen && view === "today"}
+              inline={device.isMobileShell}
+              data={data}
+              onOpenChange={setGlobalSearchOpen}
+              onSelect={(result) => {
+                setGlobalSearchOpen(false);
+                if (result.kind === "concept") openConcept(result.id);
+                else openQuestion({ id: result.id }, []);
               }}
             />
           )}
@@ -2074,14 +1957,13 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
                   subGroupId={subGroupId}
                   recentVersion={recentVersion}
                   selectionResetToken={selectionResetToken}
-                  searchToken={searchToken}
                   mutate={mutate}
                   onSelectFolder={(fid, gid) => openDeck(fid, gid)}
                   onSelectSubGroup={(gid) => openSubGroup(gid)}
                   onSelectQuickView={(q) => selectLibraryQuickView(q)}
                   onOpenQuestion={openQuestion}
                   onPractice={(question) => startReview(undefined, question)}
-                  onReviewFolder={(fid) => startReview(fid)}
+                  onReviewFolder={(fid, gid) => startReview(fid, undefined, gid)}
                   onCram={startCram}
                   onCreateFolder={(parentId) => setCreateFolderParentId(parentId)}
                   onEditFolder={(folder) => setEditFolderTarget(folder)}
@@ -2137,60 +2019,36 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
                 />
               </div>
             )}
-          {view === "concepts" && (
-            <ConceptsView
-              data={data}
-              mutate={mutate}
-              folderId={conceptFolderId}
-              focusConceptId={focusConceptId}
-              focusNonce={focusConceptNonce}
-              onSelectFolder={handleSelectConceptFolder}
-              onClearFocusConcept={handleClearFocusConcept}
-              onOpenQuestion={handleOpenConceptQuestion}
-            />
+          {(view === "concepts" ||
+            (view === "question" && origin.current.view === "concepts")) && (
+            <div hidden={view !== "concepts"}>
+              <ConceptsView
+                data={data}
+                mutate={mutate}
+                folderId={conceptFolderId}
+                focusConceptId={focusConceptId}
+                focusNonce={focusConceptNonce}
+                onSelectFolder={handleSelectConceptFolder}
+                onClearFocusConcept={handleClearFocusConcept}
+                onOpenQuestion={handleOpenConceptQuestion}
+                resumeReview={resumableReview}
+              />
+            </div>
           )}
           {view === "question" && currentQuestion && (
             <QuestionReader
               key={currentQuestion.id}
               question={currentQuestion}
               data={data}
-              onBack={() => {
-                changePage(
-                  origin.current.view,
-                  () => {
-                    setDeckId(origin.current.deckId);
-                    setQuickView(origin.current.quickView ?? null);
-                    if (origin.current.view === "concepts") {
-                      setConceptFolderId(
-                        origin.current.conceptFolderId ?? null,
-                      );
-                    }
-                  },
-                  {
-                    route: {
-                      view: origin.current.view,
-                      ...(origin.current.view === "library" &&
-                      origin.current.quickView
-                        ? { quickView: origin.current.quickView }
-                        : origin.current.view === "library"
-                          ? { deckId: origin.current.deckId }
-                          : origin.current.view === "concepts" &&
-                              origin.current.conceptFolderId
-                            ? {
-                                conceptFolderId:
-                                  origin.current.conceptFolderId,
-                              }
-                            : {}),
-                    },
-                  },
-                );
-              }}
+              onBack={returnToQuestionOrigin}
               backLabel={
                 origin.current.view === "concepts"
                   ? "返回概念"
                   : origin.current.view === "history"
                     ? "返回记录"
-                    : origin.current.view === "inbox"
+                    : origin.current.view === "review"
+                      ? "返回答题"
+                      : origin.current.view === "inbox"
                       ? "返回待整理"
                       : origin.current.view === "favorites"
                         ? "返回收藏"
@@ -2265,6 +2123,7 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
             <ReviewHub
               data={data}
               onStartReview={(targetDeck) => startReview(targetDeck)}
+              resumeReview={resumableReview}
               onStartCram={startCram}
               onOpenDeck={(targetDeck) => openDeck(targetDeck)}
               onOpenHistory={() => navigate("history")}
@@ -2273,44 +2132,16 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
             />
           )}
           {view === "review" &&
-            reviewSessionActive &&
+            currentSession &&
             (currentReview ? (
               <QuestionReader
-                key={`review:${currentReview.id}:${reviewIndex}`}
+                key={`review:${currentSession.id}:${currentSession.index}`}
                 question={currentReview}
                 data={data}
                 review
-                cram={reviewMode === "cram"}
-                cramLabel={cramLabel}
-                onBack={() => {
-                  setReviewSessionActive(false);
-                  const back = reviewOrigin.current;
-                  if (back.view === "review") {
-                    return;
-                  }
-                  if (back.view === "question" && back.questionId) {
-                    changePage(
-                      "question",
-                      () => setQuestionId(back.questionId!),
-                      {
-                        route: {
-                          view: "question",
-                          questionId: back.questionId,
-                          originView: origin.current.view,
-                          originDeckId: origin.current.deckId,
-                        },
-                      },
-                    );
-                  } else if (back.view === "library") {
-                    changePage(
-                      "library",
-                      () => setDeckId(back.deckId),
-                      { route: { view: "library", deckId: back.deckId } },
-                    );
-                  } else {
-                    navigate(back.view);
-                  }
-                }}
+                cram={currentSession.mode === "cram"}
+                cramLabel={currentSession.label}
+                onBack={() => finishReview()}
                 onDelete={() =>
                   setQuestionAction({
                     question: currentReview,
@@ -2323,7 +2154,7 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
                 onGenerateAnswer={answerDraft.open}
                 onFavorite={() => void favorite(currentReview)}
                 mutate={mutate}
-                progress={{ current: reviewIndex + 1, total: queue.length }}
+                progress={{ current: currentSession.index + 1, total: currentSession.queue.length }}
                 onGrade={(rating, answer) => void grade(rating, answer)}
                 busy={reviewBusy}
                 aiOpen={aiMode !== "collapsed"}
@@ -2333,26 +2164,33 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
                 onBeforeOpenAnnotations={() => {
                   if (aiMode === "docked") setAiMode("collapsed");
                 }}
-                onRevealedChange={setReviewRevealed}
+                reviewRevealed={reviewRevealed}
+                onRevealedChange={(revealed) => updateReviewSession(currentSession, (state) => ({
+                  ...state,
+                  revealedRevision: revealed ? currentReview.revision : null,
+                }))}
                 onOpenConcept={openConcept}
               />
-            ) : (
+            ) : currentSession.index >= currentSession.queue.length ? (
               <ReviewComplete
-                count={ratings.length}
-                ratings={ratings}
-                cram={reviewMode === "cram"}
-                cramLabel={cramLabel}
+                count={currentSession.results.length}
+                ratings={currentSession.results.map(({ rating }) => rating)}
+                cram={currentSession.mode === "cram"}
+                cramLabel={currentSession.label}
+                backLabel={reviewReturnLabel}
                 weakCount={weakQuestions.length}
                 onDrillWeak={() => startCram(weakQuestions, "薄弱巩固")}
-                onBack={() => {
-                  setReviewSessionActive(false);
-                  navigate("today");
-                }}
-                onLibrary={() => {
-                  setReviewSessionActive(false);
-                  navigate("library");
-                }}
+                onBack={() => finishReview()}
+                onLibrary={
+                  reviewOrigin?.view !== "library" ||
+                  reviewOrigin.deckId ||
+                  reviewOrigin.quickView
+                    ? () => finishReview({ view: "library" })
+                    : undefined
+                }
               />
+            ) : (
+              <div className="view-loading"><Loader2 className="spin" size={20} /></div>
             ))}
           {view === "catalog" && (
             <Catalog
@@ -2417,7 +2255,7 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
       </nav>
       {importOpen && (
         <ImportDialog
-          open={importOpen}
+          open={!settingsState.open}
           onClose={() => {
             setImportOpen(false);
             setImportSeed(undefined);
@@ -2441,11 +2279,9 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
           }
           mutate={mutate}
           onView={(fid) => openDeck(fid)}
+          onOpenQuestion={openQuestion}
           onInbox={() => selectLibraryQuickView("inbox")}
-          onSettings={() => {
-            setImportOpen(false);
-            openSettings("ai");
-          }}
+          onSettings={() => openSettings("ai")}
         />
       )}
       {createFolderParentId !== undefined && (
@@ -2532,33 +2368,7 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
             setCreateQuestionOpen(false);
             setCreateQuestionFolderId(null);
           }}
-          onCreated={(id) => {
-            if (view !== "question") {
-              origin.current = { view, deckId, quickView, conceptFolderId };
-            }
-            setReadingIds([]);
-            changePage(
-              "question",
-              () => {
-                setQuestionId(id);
-              },
-              {
-                route: {
-                  view: "question",
-                  questionId: id,
-                  originView: origin.current.view,
-                  originDeckId: origin.current.deckId,
-                  ...(origin.current.quickView
-                    ? { originQuickView: origin.current.quickView }
-                    : {}),
-                  ...(origin.current.view === "concepts" &&
-                  origin.current.conceptFolderId
-                    ? { originConceptFolderId: origin.current.conceptFolderId }
-                    : {}),
-                },
-              },
-            );
-          }}
+          onCreated={(id) => openQuestion({ id }, [])}
         />
       )}
       {settingsMounted && (
@@ -2597,7 +2407,7 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
           onClose={() => setBatchPublishOpen(false)}
         />
       )}
-      {answerDraft.question && <AiAnswerDialog draft={answerDraft} />}
+      {answerDraft.question && !settingsState.open && <AiAnswerDialog draft={answerDraft} />}
       {questionAction && (
         <QuestionActionDialog
           {...questionAction}
@@ -2610,33 +2420,8 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
               view === "question" &&
               questionId === questionAction.question.id
             ) {
-              changePage(
-                origin.current.view,
-                () => {
-                  setQuestionId(null);
-                  setDeckId(origin.current.deckId);
-                  setQuickView(origin.current.quickView ?? null);
-                  if (origin.current.view === "concepts") {
-                    setConceptFolderId(origin.current.conceptFolderId ?? null);
-                  }
-                },
-                {
-                  route: {
-                    view: origin.current.view,
-                    ...(origin.current.view === "library" &&
-                    origin.current.quickView
-                      ? { quickView: origin.current.quickView }
-                      : origin.current.view === "library"
-                        ? { deckId: origin.current.deckId }
-                        : origin.current.view === "concepts" &&
-                            origin.current.conceptFolderId
-                          ? {
-                              conceptFolderId: origin.current.conceptFolderId,
-                            }
-                          : {}),
-                  },
-                },
-              );
+              setQuestionId(null);
+              returnToQuestionOrigin();
             }
           }}
         />

@@ -401,7 +401,7 @@
  * ========================================================================== */
 
 @media (pointer: coarse) {
-  .sidebar-search kbd,
+  .dashboard-search kbd,
   .search-field kbd,
   .rating-key {
     display: none;
@@ -420,7 +420,7 @@ html[data-input="touch"] :where(button, a, summary, [role="button"]) {
   touch-action: manipulation;
 }
 
-html[data-input="touch"] .sidebar-search kbd,
+html[data-input="touch"] .dashboard-search kbd,
 html[data-input="touch"] .search-field kbd,
 html[data-input="touch"] .rating-key {
   display: none;
@@ -817,13 +817,6 @@ html[data-shell="desktop-compact"] .sidebar-head {
   flex-shrink: 0;
 }
 
-html[data-shell="mobile"] .sidebar-search,
-html[data-shell="desktop-compact"] .sidebar-search {
-  margin-bottom: 8px;
-  padding: 7px 12px;
-  flex-shrink: 0;
-}
-
 html[data-shell="mobile"] .sidebar-close-btn,
 html[data-shell="desktop-compact"] .sidebar-close-btn {
   display: inline-flex;
@@ -947,6 +940,11 @@ html[data-shell="mobile"] {
   & .main-layout {
     padding-bottom: calc(68px + env(safe-area-inset-bottom));
   }
+  & .mobile-global-search-open .main-layout {
+    padding-bottom: calc(
+      68px + env(safe-area-inset-bottom) + var(--kb-offset, 0px)
+    );
+  }
   & .mobile-immersive .main-layout {
     padding-bottom: calc(82px + env(safe-area-inset-bottom));
   }
@@ -990,8 +988,7 @@ html[data-shell="mobile"] {
   & .topbar > div:first-child {
     gap: 6px;
   }
-  & .mobile-back-btn,
-  & .mobile-search-trigger {
+  & .mobile-back-btn {
     display: inline-flex;
   }
   & .mobile-inline-back {
@@ -1033,9 +1030,15 @@ html[data-shell="mobile"] {
   & .topbar-actions {
     gap: 2px;
   }
-  & .topbar.has-mobile-back .topbar-crumb-link,
-  & .topbar.has-mobile-back .topbar-crumb-sep {
+  & .library-shell {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  & .library-tree-pane {
     display: none;
+  }
+  & .library-breadcrumb,
+  & .mobile-quick-strip {
+    display: flex;
   }
   & .topbar-breadcrumb:has(> .topbar-crumb-link:first-child) {
     margin-left: -4px;
@@ -1086,7 +1089,6 @@ html[data-shell="mobile"] {
     min-height: 40px;
     padding: 7px 12px;
   }
-  & .sidebar .sidebar-search,
   & .sidebar .primary-nav {
     display: none;
   }
@@ -1213,6 +1215,9 @@ html[data-shell="mobile"] {
     backdrop-filter: var(--glass-blur-strong);
     -webkit-backdrop-filter: var(--glass-blur-strong);
     border-top: 1px solid var(--border);
+  }
+  & .mobile-global-search-open .mobile-bottom-nav {
+    bottom: var(--kb-offset, 0px);
   }
   & .mobile-bottom-nav > button {
     position: relative;
@@ -1342,12 +1347,8 @@ html[data-shell="mobile"] {
     align-items: center;
     margin-bottom: 14px;
   }
-  & .notebook-dashboard .page-heading > .button {
-    font-size: 0.8125rem;
-    padding: 7px 12px;
-    min-height: 40px;
-    gap: 5px;
-    flex-shrink: 0;
+  & .dashboard-search {
+    display: none;
   }
   & .notebook-date {
     font-size: 0.74rem;
@@ -3177,12 +3178,12 @@ html[data-shell="mobile"] {
   }
 }
 
-/* 软键盘唤起时隐藏主底栏并收敛底部留白（不影响答题对照条与浮层） */
-html[data-shell="mobile"][data-keyboard-open="true"] .mobile-bottom-nav {
+/* 全局搜索在键盘上方保留主底栏，其余输入沿用收起行为。 */
+html[data-shell="mobile"][data-keyboard-open="true"] .app-shell:not(.mobile-global-search-open) .mobile-bottom-nav {
   display: none;
 }
 
-html[data-shell="mobile"][data-keyboard-open="true"] .main-layout {
+html[data-shell="mobile"][data-keyboard-open="true"] .app-shell:not(.mobile-global-search-open) .main-layout {
   padding-bottom: 16px;
 }
 
@@ -3301,14 +3302,6 @@ html[data-shell="mobile"][data-keyboard-open="true"] .batch-action-bar {
 
 /* 超窄屏小手机（<= 380px） */
 @media (max-width: 380px) {
-  html[data-shell="mobile"] .notebook-dashboard .page-heading > .button {
-    width: 42px;
-    min-width: 42px;
-    height: 42px;
-    padding: 0;
-    font-size: 0;
-    gap: 0;
-  }
   html[data-shell="mobile"] .notebook-dashboard .notebook-decks .deck-grid {
     grid-template-columns: 1fr;
   }

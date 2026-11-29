@@ -2,6 +2,21 @@ import type { QuestionView } from "./types";
 
 export const MAX_REVIEW_ANSWER_LENGTH = 20_000;
 
+export type QuestionScope = {
+  deckIds?: ReadonlySet<string | null>;
+  groupIds?: ReadonlySet<string>;
+};
+
+export function isInQuestionScope(
+  question: Pick<QuestionView, "deckId" | "groupId">,
+  scope: QuestionScope,
+) {
+  return (
+    (!scope.deckIds || scope.deckIds.has(question.deckId)) &&
+    (!scope.groupIds || (!!question.groupId && scope.groupIds.has(question.groupId)))
+  );
+}
+
 export function isQuestionReviewable(
   q: Pick<QuestionView, "archived" | "answer">,
 ): boolean {
@@ -30,13 +45,12 @@ export function buildReviewQueue(
     newLearnedToday: number;
     now?: number;
     deckId?: string | null;
-    deckIds?: ReadonlySet<string | null>;
-  },
+  } & QuestionScope,
 ) {
   const now = opts.now ?? Date.now();
   const active = questions.filter((q) => {
-    if (!isQuestionReviewable(q)) return false;
-    if (opts.deckIds) return opts.deckIds.has(q.deckId);
+    if (!isQuestionReviewable(q) || !isInQuestionScope(q, opts)) return false;
+    if (opts.deckIds) return true;
     if (opts.deckId !== undefined && opts.deckId !== null)
       return q.deckId === opts.deckId;
     return true;
