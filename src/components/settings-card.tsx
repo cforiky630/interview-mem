@@ -22,6 +22,11 @@ import {
   X,
 } from "lucide-react";
 import { toast } from "sonner";
+import {
+  BACKUP_JSON_LIMIT,
+  BACKUP_UPLOAD_LIMIT,
+  type BackupPreview,
+} from "@/lib/backup-format";
 import { api } from "@/lib/client";
 import { getDeviceProfile, useDeviceProfile } from "@/lib/device-profile";
 import {
@@ -244,16 +249,13 @@ export function SettingsCard({
   const [dragY, setDragY] = useState(0);
   const [aiSessionSeq, setAiSessionSeq] = useState(0);
   const [isMac, setIsMac] = useState(false);
-  const [restorePreview, setRestorePreview] = useState<{
-    fileName: string;
-    exportedAt: string;
-    decks: number;
-    questions: number;
-    reviews: number;
-    followedAuthors: number;
-    payload: Record<string, unknown>;
-  } | null>(null);
-  const [restoreBusy, setRestoreBusy] = useState(false);
+  const [restorePreview, setRestorePreview] = useState<
+    (BackupPreview & { fileName: string; payload: Blob }) | null
+  >(null);
+  const [restoreStage, setRestoreStage] = useState<
+    "preview" | "restore" | null
+  >(null);
+  const restoreBusy = restoreStage !== null;
   const restoreInputRef = useRef<HTMLInputElement>(null);
 
   const { isMobileShell } = useDeviceProfile();
@@ -466,20 +468,20 @@ export function SettingsCard({
   }
 
   async function exportData() {
-    if (busy) return;
+    if (busy || restoreBusy) return;
     setBusy(true);
     try {
-      const result = await api("/api/export", undefined, {
+      const file = await api("/api/export?format=gzip", undefined, {
         userId: data.user.id,
+        responseType: "blob",
       });
-      const url = URL.createObjectURL(
-        new Blob([JSON.stringify(result, null, 2)], {
-          type: "application/json",
-        }),
-      );
+      if (file.type !== "application/gzip") {
+        throw new Error("服务器未返回压缩备份，请刷新页面后重试。");
+      }
+      const url = URL.createObjectURL(file);
       const link = document.createElement("a");
       link.href = url;
-      link.download = `shiyi-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      link.download = `shiyi-backup-${new Date().toISOString().slice(0, 10)}.json.gz`;
       link.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
       toast.success("数据备份已开始下载。");
@@ -495,43 +497,53 @@ export function SettingsCard({
   async function handleSelectRestoreFile(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
     event.target.value = "";
-    if (!file) return;
-    if (file.size > 20 * 1024 * 1024) {
-      toast.error("备份文件过大（最大支持 20 MB）。");
-      return;
-    }
+    if (!file || busy || restoreBusy) return;
+    setRestorePreview(null);
+    setRestoreStage("preview");
     try {
-      const text = await file.text();
-      const parsed = JSON.parse(text) as Record<string, unknown>;
+      let payload: Blob = file;
       if (
-        !parsed ||
-        typeof parsed !== "object" ||
-        parsed.format !== "shiyi-backup" ||
-        (parsed.version !== 1 && parsed.version !== 2 && parsed.version !== 3)
+        file.size > BACKUP_UPLOAD_LIMIT &&
+        file.name.toLowerCase().endsWith(".json")
       ) {
-        toast.error("请选择有效的拾忆 JSON 备份文件。");
-        return;
+        if (file.size > BACKUP_JSON_LIMIT) {
+          throw new Error("备份超过 64 MiB 的恢复上限。");
+        }
+        if (typeof CompressionStream !== "function") {
+          throw new Error(
+            "请将超过 20 MiB 的旧 JSON 备份压缩成 gzip 后再选择。",
+          );
+        }
+        payload = await new Response(
+          file.stream().pipeThrough(new CompressionStream("gzip")),
+          { headers: { "Content-Type": "application/gzip" } },
+        ).blob();
       }
+      if (payload.size > BACKUP_UPLOAD_LIMIT) {
+        throw new Error("备份文件超过 20 MiB 的上传上限。");
+      }
+      const preview = await api<BackupPreview>(
+        "/api/backup/restore?preview=1",
+        payload,
+        { userId: data.user.id },
+      );
       setRestorePreview({
+        ...preview,
         fileName: file.name,
-        exportedAt:
-          typeof parsed.exportedAt === "string" ? parsed.exportedAt : "",
-        decks: Array.isArray(parsed.decks) ? parsed.decks.length : 0,
-        questions: Array.isArray(parsed.questions) ? parsed.questions.length : 0,
-        reviews: Array.isArray(parsed.reviews) ? parsed.reviews.length : 0,
-        followedAuthors: Array.isArray(parsed.followedAuthors)
-          ? parsed.followedAuthors.length
-          : 0,
-        payload: parsed,
+        payload,
       });
-    } catch {
-      toast.error("备份文件无法解析，请确认文件完整且为 JSON 格式。");
+    } catch (error) {
+      toast.error(
+        error instanceof Error ? error.message : "校验备份失败，请重试。",
+      );
+    } finally {
+      setRestoreStage(null);
     }
   }
 
   async function confirmRestoreBackup() {
-    if (!restorePreview || restoreBusy) return;
-    setRestoreBusy(true);
+    if (!restorePreview || busy || restoreBusy) return;
+    setRestoreStage("restore");
     try {
       const res = await api<{
         ok: boolean;
@@ -559,12 +571,14 @@ export function SettingsCard({
       const followed = restorePreview.followedAuthors
         ? `恢复 ${res.restored.followedAuthors} 个创作者关注，跳过 ${res.skipped.followedAuthors} 个。`
         : "";
-      const recovered = res.restored.subscriptionBackupQuestions > 0
-        ? `其中 ${res.restored.subscriptionBackupQuestions} 道旧版订阅题已作为私有题目恢复。`
-        : "";
-      const skippedStudy = res.skipped.studyCards || res.skipped.reviews
-        ? `跳过 ${res.skipped.studyCards} 份学习状态和 ${res.skipped.reviews} 条复习记录。已有记录会保留，找不到对应题目的记录会跳过。`
-        : "";
+      const recovered =
+        res.restored.subscriptionBackupQuestions > 0
+          ? `其中 ${res.restored.subscriptionBackupQuestions} 道旧版订阅题已作为私有题目恢复。`
+          : "";
+      const skippedStudy =
+        res.skipped.studyCards || res.skipped.reviews
+          ? `跳过 ${res.skipped.studyCards} 份学习状态和 ${res.skipped.reviews} 条复习记录。已有记录会保留，找不到对应题目的记录会跳过。`
+          : "";
       toast.success(
         `已合并恢复，新增 ${res.restored.decks} 个文件夹、${res.restored.questions} 道题、${res.restored.reviews} 条复习记录。${recovered}${followed}${skippedStudy}`,
       );
@@ -573,7 +587,7 @@ export function SettingsCard({
         error instanceof Error ? error.message : "恢复备份失败，请重试。",
       );
     } finally {
-      setRestoreBusy(false);
+      setRestoreStage(null);
     }
   }
 
@@ -969,7 +983,7 @@ export function SettingsCard({
                   <div className="settings-card-group">
                     <div className="settings-row">
                       <div className="settings-row-info">
-                        <strong>导出完整备份 (JSON)</strong>
+                        <strong>导出个人备份 (.json.gz)</strong>
                         <small>
                           包含文件夹、资料、概念、发布快照、复习偏好、个人笔记、复习记录与
                           AI 对话，不含 API Key，可用于迁移或合并恢复。
@@ -988,18 +1002,19 @@ export function SettingsCard({
                     </div>
                     <div className="settings-row">
                       <div className="settings-row-info">
-                        <strong>从备份合并恢复 (JSON)</strong>
+                        <strong>从备份合并恢复</strong>
                         <small>
-                          补全缺失的文件夹、资料、概念、记忆进度与历史记录；当前账号已存在的数据会保留不被覆盖。
+                          支持压缩备份和旧
+                          JSON。确认后补全缺失的数据，并保留当前账号已有的记录。
                         </small>
                       </div>
                       <div className="settings-row-control">
                         <input
                           ref={restoreInputRef}
                           type="file"
-                          accept=".json,application/json"
+                          accept=".json,.gz,application/json,application/gzip"
                           className="sr-only"
-                          aria-label="选择拾忆备份 JSON 文件"
+                          aria-label="选择拾忆备份文件"
                           onChange={(event) =>
                             void handleSelectRestoreFile(event)
                           }
@@ -1010,7 +1025,10 @@ export function SettingsCard({
                           disabled={busy || restoreBusy}
                           onClick={() => restoreInputRef.current?.click()}
                         >
-                          <Upload size={15} /> 选择备份文件
+                          <Upload size={15} />{" "}
+                          {restoreStage === "preview"
+                            ? "正在校验…"
+                            : "选择备份文件"}
                         </Button>
                       </div>
                     </div>
@@ -1033,14 +1051,14 @@ export function SettingsCard({
                           <Button
                             variant="ghost"
                             size="sm"
-                            disabled={restoreBusy}
+                            disabled={restoreBusy || busy}
                             onClick={() => setRestorePreview(null)}
                           >
                             取消
                           </Button>
                           <Button
                             size="sm"
-                            disabled={restoreBusy}
+                            disabled={restoreBusy || busy}
                             onClick={() => void confirmRestoreBackup()}
                           >
                             {restoreBusy ? "正在恢复…" : "确认合并恢复"}

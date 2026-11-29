@@ -8,7 +8,7 @@
 
 1. 在 Linux 上安装锁定依赖，运行类型检查和 Node 测试。
 2. 构建 Linux amd64 镜像，启动临时 PostgreSQL，自动应用迁移。
-3. 对正在运行的镜像执行电脑、手机浏览器测试；全部通过后才发布同一个镜像。
+3. 在运行中的镜像上检查 PostgreSQL 和 Redis 就绪状态，再验证注册、登录和已登录工作区。全部通过后发布同一个镜像。
 4. 发布 `ghcr.io/cforiky630/interview-mem:sha-完整提交SHA` 和 `:main`。Actions 摘要提供完整 digest 引用，部署时可固定到这一内容版本。
 
 PR 只运行只读的类型检查和 Node 测试。文档修改不触发自动构建；需要时可手动运行。发布使用本次工作流的 `GITHUB_TOKEN`，不需要填写个人 Token、数据库密码或生产密钥；第三方 Actions 固定到完整提交 SHA。
@@ -83,6 +83,8 @@ curl --fail https://study.example.com/api/health
 这里的代理配置关闭了缓存和响应缓冲，支持 AI 流式回答。若前面还有 CDN，`/api/*` 也应绕过缓存。参考 [Nginx 代理缓冲说明](https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_buffering)。
 
 ## 更新与备份
+
+个人资料迁移可使用设置中的 `.json.gz`。整站灾备使用 PostgreSQL 的 `pg_dump -Fc` 归档，定期把备份复制到另一台机器，并用独立数据库验证恢复。
 
 更新前备份数据库，并另行备份 `KEY_ENCRYPTION_SECRET` 与 `BETTER_AUTH_SECRET`。记录当前的 `SHIYI_IMAGE` 引用，升级时保留相同密钥；直接更换加密主密钥会使已有用户的模型 Key 无法解密。
 

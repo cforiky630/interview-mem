@@ -1,6 +1,8 @@
-import { route } from "@/server/api";
-import { getWorkspace } from "@/server/workspace";
-import { getDb } from "@/db";
+import { route, type Identity } from "@/server/api";
+import { encodeBackup, withBackupOperation } from "@/server/backup-archive";
+import { serializePersonalBackup } from "@/server/backup-restore";
+import { ensureWorkspace, getWorkspace } from "@/server/workspace";
+import { getDb, type Database } from "@/db";
 import {
   conversations,
   messages,
@@ -19,11 +21,11 @@ import {
 } from "@/server/question-lifecycle";
 import { TRASH_RETENTION_MS, questionExpiresAt } from "@/lib/question-trash";
 export const runtime = "nodejs";
-export const GET = route(async (_request, user) => {
-  await cleanupExpiredQuestions({ userId: user.id });
-  await cleanupOrphanedImportPreviews({ userId: user.id });
-  const workspace = await getWorkspace(user);
-  const db = await getDb();
+async function collectBackup(user: Identity, db: Pick<Database, "select">) {
+  const workspace = await getWorkspace(user, {
+    includeReviewAnswers: false,
+    reader: db,
+  });
   const ownedDeckIds = workspace.decks
     .filter((d) => d.isOwner)
     .map((d) => d.id);
@@ -63,10 +65,7 @@ export const GET = route(async (_request, user) => {
       ),
     db.select().from(preferences).where(eq(preferences.userId, user.id)),
     ownedDeckIds.length
-      ? db
-          .select()
-          .from(releases)
-          .where(inArray(releases.deckId, ownedDeckIds))
+      ? db.select().from(releases).where(inArray(releases.deckId, ownedDeckIds))
       : Promise.resolve([]),
     db.select().from(subscriptions).where(eq(subscriptions.userId, user.id)),
     db
@@ -114,8 +113,14 @@ export const GET = route(async (_request, user) => {
           ),
         )
     : [];
+  const chatByThread = new Map<string, typeof chat>();
+  for (const message of chat) {
+    const threadMessages = chatByThread.get(message.conversationId) ?? [];
+    threadMessages.push(message);
+    chatByThread.set(message.conversationId, threadMessages);
+  }
   const pref = prefRows[0];
-  const exported = {
+  return {
     format: "shiyi-backup",
     version: 3,
     exportedAt: new Date().toISOString(),
@@ -150,14 +155,39 @@ export const GET = route(async (_request, user) => {
     imports: exportedImports,
     conversations: threads.map((t) => ({
       ...t,
-      messages: chat.filter((m) => m.conversationId === t.id),
+      messages: chatByThread.get(t.id) ?? [],
     })),
   };
-  return new Response(JSON.stringify(exported, null, 2), {
-    headers: {
-      "Content-Type": "application/json; charset=utf-8",
-      "Content-Disposition": `attachment; filename="shiyi-backup-${new Date().toISOString().slice(0, 10)}.json"`,
-      "Cache-Control": "no-store",
-    },
-  });
-});
+}
+
+export const GET = route(async (request, user) =>
+  withBackupOperation(user.id, async () => {
+    const compressed =
+      new URL(request.url).searchParams.get("format") === "gzip";
+    await cleanupExpiredQuestions({ userId: user.id });
+    await cleanupOrphanedImportPreviews({ userId: user.id });
+    await ensureWorkspace(user.id);
+    const db = await getDb();
+    // The account may change while exporting; take all tables from one snapshot.
+    const backup = await db.transaction((tx) => collectBackup(user, tx), {
+      isolationLevel: "repeatable read",
+      accessMode: "read only",
+    });
+    const bytes = await encodeBackup(
+      serializePersonalBackup(backup),
+      compressed,
+      request.signal,
+    );
+    const date = backup.exportedAt.slice(0, 10);
+    const extension = compressed ? "json.gz" : "json";
+    return new Response(bytes, {
+      headers: {
+        "Content-Type": compressed
+          ? "application/gzip"
+          : "application/json; charset=utf-8",
+        "Content-Length": String(bytes.length),
+        "Content-Disposition": `attachment; filename="shiyi-backup-${date}.${extension}"`,
+      },
+    });
+  }),
+);

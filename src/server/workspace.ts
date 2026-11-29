@@ -411,8 +411,14 @@ function formatSubGroupPath(
   return segs.length ? `${rootTitle} / ${segs.reverse().join(" / ")}` : rootTitle;
 }
 
-export async function getWorkspace(identity: Identity): Promise<Workspace> {
-  const db = await getDb();
+export async function getWorkspace(
+  identity: Identity,
+  { includeReviewAnswers = true, reader }: {
+    includeReviewAnswers?: boolean;
+    reader?: Pick<Database, "select">;
+  } = {},
+): Promise<Workspace> {
+  const db = reader ?? (await getDb());
   let [
     own,
     subscribed,
@@ -448,7 +454,22 @@ export async function getWorkspace(identity: Identity): Promise<Workspace> {
       .orderBy(desc(authorSubscriptions.createdAt)),
     db.select().from(studyCards).where(eq(studyCards.userId, identity.id)),
     db
-      .select()
+      .select({
+        id: reviewEvents.id,
+        questionId: reviewEvents.questionId,
+        questionTitle: reviewEvents.questionTitle,
+        questionRevision: reviewEvents.questionRevision,
+        rating: reviewEvents.rating,
+        answer: reviewEvents.answer,
+        createdAt: reviewEvents.createdAt,
+        after: reviewEvents.after,
+        questionAnswer: includeReviewAnswers
+          ? reviewEvents.questionAnswer
+          : sql<null>`null`,
+        hasQuestionAnswer: includeReviewAnswers
+          ? sql<boolean>`false`
+          : sql<boolean>`coalesce(${reviewEvents.questionAnswer} <> '', false)`,
+      })
       .from(reviewEvents)
       .where(eq(reviewEvents.userId, identity.id))
       .orderBy(desc(reviewEvents.createdAt))
@@ -471,7 +492,7 @@ export async function getWorkspace(identity: Identity): Promise<Workspace> {
   ]);
 
   // Only execute the write transaction on brand-new user first boot (when preferences row is absent).
-  if (prefRows.length === 0) {
+  if (prefRows.length === 0 && !reader) {
     await ensureWorkspace(identity.id);
     [own, prefRows] = await Promise.all([
       db
@@ -1002,7 +1023,9 @@ export async function getWorkspace(identity: Identity): Promise<Workspace> {
       id: r.id,
       questionId: r.questionId,
       title: r.questionTitle ?? titles.get(r.questionId) ?? "已归档题目",
-      questionAnswer: r.questionAnswer ?? null,
+      ...(includeReviewAnswers
+        ? { questionAnswer: r.questionAnswer ?? null }
+        : { hasQuestionAnswer: r.hasQuestionAnswer }),
       questionRevision: r.questionRevision,
       rating: r.rating,
       answer: r.answer,

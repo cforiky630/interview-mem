@@ -354,6 +354,30 @@ test("Fix #3, #5, #6: unified due count with major revisions, review snapshots a
   assert.equal(pastReview.title, "缓存穿透是什么？");
   assert.equal(pastReview.questionAnswer, "查询不存在的数据绕过缓存。");
   assert.equal(pastReview.answer, "我当时的回答：布隆过滤器");
+
+  const summaryUrl = "/api/workspace?history=summary";
+  const summary = await workspaceRoute.GET(
+    req(alice, summaryUrl, undefined, "GET", { "If-None-Match": etag2 }),
+  );
+  assert.equal(summary.status, 200);
+  const summaryEtag = summary.headers.get("etag");
+  assert.ok(summaryEtag && summaryEtag !== etag2);
+  const summaryReview = ((await summary.json()) as Workspace).recentReviews.find(
+    (review) => review.id === evId,
+  );
+  assert.equal(summaryReview?.questionAnswer, undefined);
+  assert.equal(summaryReview?.hasQuestionAnswer, true);
+  assert.equal(summaryReview?.answer, pastReview.answer);
+
+  const cachedSummary = await workspaceRoute.GET(
+    req(alice, summaryUrl, undefined, "GET", { "If-None-Match": summaryEtag }),
+  );
+  assert.equal(cachedSummary.status, 304);
+  const referenceUrl = "/api/reviews?eventId=" + evId;
+  const snapshot = await reviewsRoute.GET(req(alice, referenceUrl));
+  assert.deepEqual(await snapshot.json(), { questionAnswer: pastReview.questionAnswer });
+  const foreign = await reviewsRoute.GET(req(bob, referenceUrl));
+  assert.equal(foreign.status, 404);
 });
 
 test("Fix #4: DELETE /api/import/preview removes uncommitted previews and TTL cleanup purges expired orphan imports", async () => {

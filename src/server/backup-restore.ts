@@ -384,63 +384,122 @@ const conceptBackupSchema = z
   })
   .passthrough();
 
-export const backupRestoreSchema = z
-  .object({
-    format: z.literal("shiyi-backup"),
-    version: z.number().int().min(1).max(4),
-    preferences: z
-      .object({
-        dailyGoal: z.number().int().min(1).max(200).optional(),
-        dailyNewLimit: z.number().int().min(0).max(50).optional(),
-        theme: z.enum(["light", "dark"]).optional(),
-        timeZone: z.string().min(1).max(80).optional(),
-      })
-      .optional(),
-    decks: z.array(deckBackupSchema).max(500).optional().default([]),
-    deckGroups: z.array(deckGroupBackupSchema).max(2000).optional().default([]),
-    releases: z.array(releaseBackupSchema).max(2000).optional().default([]),
-    subscriptions: z
-      .array(subscriptionBackupSchema)
-      .max(500)
-      .optional()
-      .default([]),
-    followedAuthors: z
-      .array(
-        z.object({
-          authorId: authorIdSchema,
-          autoSubscribeNew: z.boolean().default(false),
-          createdAt: z.string().optional(),
-        }),
-      )
-      .default([]),
-    conceptFolders: z
-      .array(conceptFolderBackupSchema)
-      .max(500)
-      .optional()
-      .default([]),
-    concepts: z
-      .array(conceptBackupSchema)
-      .max(MAX_CONCEPTS)
-      .optional()
-      .default([]),
-    questions: z.array(questionBackupSchema).max(20_000).optional().default([]),
-    trash: z.array(questionBackupSchema).max(5000).optional().default([]),
-    personalStudyState: z
-      .array(studyCardBackupSchema)
-      .max(20_000)
-      .optional()
-      .default([]),
-    reviews: z.array(reviewBackupSchema).max(100_000).optional().default([]),
-    imports: z.array(importBackupSchema).max(5000).optional().default([]),
-    conversations: z
-      .array(conversationBackupSchema)
-      .max(10_000)
-      .optional()
-      .default([]),
+const backupHeaderSchema = z.object({
+  format: z.literal("shiyi-backup"),
+  version: z.number().int().min(1).max(4),
+  preferences: z
+    .object({
+      dailyGoal: z.number().int().min(1).max(200).optional(),
+      dailyNewLimit: z.number().int().min(0).max(50).optional(),
+      theme: z.enum(["light", "dark"]).optional(),
+      timeZone: z.string().min(1).max(80).optional(),
+    })
+    .optional(),
+});
+
+function backupCollection<T extends z.ZodType>(record: T, limit?: number) {
+  const array = z.array(record);
+  return {
+    record,
+    limit,
+    schema: (limit === undefined ? array : array.max(limit)).default([]),
+  };
+}
+
+const backupCollections = {
+  decks: backupCollection(deckBackupSchema, 500),
+  deckGroups: backupCollection(deckGroupBackupSchema, 2000),
+  releases: backupCollection(releaseBackupSchema, 2000),
+  subscriptions: backupCollection(subscriptionBackupSchema, 500),
+  followedAuthors: backupCollection(
+    z.object({
+      authorId: authorIdSchema,
+      autoSubscribeNew: z.boolean().default(false),
+      createdAt: z.string().optional(),
+    }),
+  ),
+  conceptFolders: backupCollection(conceptFolderBackupSchema, 500),
+  concepts: backupCollection(conceptBackupSchema, MAX_CONCEPTS),
+  questions: backupCollection(questionBackupSchema, 20_000),
+  trash: backupCollection(questionBackupSchema, 5000),
+  personalStudyState: backupCollection(studyCardBackupSchema, 20_000),
+  reviews: backupCollection(reviewBackupSchema, 100_000),
+  imports: backupCollection(importBackupSchema, 5000),
+  conversations: backupCollection(conversationBackupSchema, 10_000),
+};
+
+const backupRestoreSchema = backupHeaderSchema
+  .extend({
+    decks: backupCollections.decks.schema,
+    deckGroups: backupCollections.deckGroups.schema,
+    releases: backupCollections.releases.schema,
+    subscriptions: backupCollections.subscriptions.schema,
+    followedAuthors: backupCollections.followedAuthors.schema,
+    conceptFolders: backupCollections.conceptFolders.schema,
+    concepts: backupCollections.concepts.schema,
+    questions: backupCollections.questions.schema,
+    trash: backupCollections.trash.schema,
+    personalStudyState: backupCollections.personalStudyState.schema,
+    reviews: backupCollections.reviews.schema,
+    imports: backupCollections.imports.schema,
+    conversations: backupCollections.conversations.schema,
   })
   .passthrough();
 
 export type BackupPayload = z.infer<typeof backupRestoreSchema>;
+
+export function parsePersonalBackup(payload: unknown): BackupPayload {
+  const parsed = backupRestoreSchema.safeParse(payload);
+  if (!parsed.success) {
+    throw new AppError(400, "备份文件格式无效或已损坏，请选择拾忆导出的备份。");
+  }
+  return parsed.data;
+}
+
+export function* serializePersonalBackup(
+  backup: Record<string, unknown>,
+): Generator<string> {
+  function cannotRestore(section: string) {
+    return new AppError(
+      422,
+      "当前资料超出个人备份的恢复格式，请使用部署端数据库备份。",
+      "BACKUP_FORMAT_LIMIT",
+      { section },
+    );
+  }
+  if (!backupHeaderSchema.safeParse(backup).success) {
+    throw cannotRestore("header");
+  }
+  yield "{";
+  let separator = "";
+  for (const [key, value] of Object.entries(backup)) {
+    if (value === undefined) continue;
+    yield separator + JSON.stringify(key) + ":";
+    separator = ",";
+    if (!Object.hasOwn(backupCollections, key)) {
+      yield JSON.stringify(value);
+      continue;
+    }
+    const collection = backupCollections[key as keyof typeof backupCollections];
+    if (
+      !Array.isArray(value) ||
+      (collection.limit !== undefined && value.length > collection.limit)
+    ) {
+      throw cannotRestore(key);
+    }
+    yield "[";
+    for (const [index, record] of value.entries()) {
+      const json = JSON.stringify(record);
+      // Validate the serialized record, including the conversion of dates to strings.
+      if (!json || !collection.record.safeParse(JSON.parse(json)).success) {
+        throw cannotRestore(key);
+      }
+      yield index === 0 ? json : "," + json;
+    }
+    yield "]";
+  }
+  yield "}";
+}
 
 const VALID_COLORS = new Set(["sage", "blue", "sand", "rose"]);
 const VALID_VISIBILITIES = new Set(["private", "public", "unlisted"]);
@@ -589,36 +648,6 @@ function topoSortFolders<T extends { id: string; parentId: string | null }>(
 
 const RESTORE_BATCH_SIZE = 500;
 const IN_ARRAY_CHUNK_SIZE = 5000;
-const MAX_GLOBAL_RESTORES = 2;
-
-const restoreConcurrencyState = globalThis as unknown as {
-  interviewRestoreUsers?: Set<string>;
-  interviewRestoreGlobal?: number;
-};
-
-function acquireRestore(userId: string) {
-  restoreConcurrencyState.interviewRestoreUsers ??= new Set();
-  const activeGlobal = restoreConcurrencyState.interviewRestoreGlobal ?? 0;
-  if (restoreConcurrencyState.interviewRestoreUsers.has(userId)) {
-    throw new AppError(429, "已有备份恢复正在处理，请稍候。");
-  }
-  if (activeGlobal >= MAX_GLOBAL_RESTORES) {
-    throw new AppError(429, "当前系统恢复任务繁忙，请稍候再试。");
-  }
-  restoreConcurrencyState.interviewRestoreUsers.add(userId);
-  restoreConcurrencyState.interviewRestoreGlobal = activeGlobal + 1;
-  let released = false;
-  return () => {
-    if (!released) {
-      released = true;
-      restoreConcurrencyState.interviewRestoreUsers?.delete(userId);
-      restoreConcurrencyState.interviewRestoreGlobal = Math.max(
-        0,
-        (restoreConcurrencyState.interviewRestoreGlobal ?? 1) - 1,
-      );
-    }
-  };
-}
 
 async function queryInChunks<T>(
   ids: readonly string[],
@@ -636,22 +665,11 @@ async function queryInChunks<T>(
 
 export async function restorePersonalBackup(
   userId: string,
-  rawPayload: unknown,
+  data: BackupPayload,
 ) {
-  const parsed = backupRestoreSchema.safeParse(rawPayload);
-  if (!parsed.success) {
-    throw new AppError(
-      400,
-      "备份文件格式无效或已损坏，请确认是否为拾忆导出的 JSON 备份。",
-    );
-  }
-  const data = parsed.data;
-  const releaseRestore = acquireRestore(userId);
-  try {
-    const db = await getDb();
-
-    return await db.transaction(async (tx) => {
-      await lockUserTree(tx, userId);
+  const db = await getDb();
+  return db.transaction(async (tx) => {
+    await lockUserTree(tx, userId);
 
     const withRemapped = (ids: string[], namespace: string) => [
       ...new Set([
@@ -2364,8 +2382,5 @@ export async function restorePersonalBackup(
         followedAuthors: data.followedAuthors.length - restoredFollows,
       },
     };
-    });
-  } finally {
-    releaseRestore();
-  }
+  });
 }

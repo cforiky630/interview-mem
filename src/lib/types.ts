@@ -263,6 +263,7 @@ export type Workspace = {
     questionId: string;
     title: string;
     questionAnswer?: string | null;
+    hasQuestionAnswer?: boolean;
     questionRevision?: number;
     rating: number;
     answer: string | null;

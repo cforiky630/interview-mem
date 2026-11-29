@@ -16,28 +16,48 @@ export class RequestError extends Error {
   }
 }
 
-export async function api<T = Record<string, unknown>>(
+type ApiOptions = {
+  userId?: string;
+  signal?: AbortSignal;
+  method?: "GET" | "POST" | "DELETE";
+  keepalive?: boolean;
+};
+
+export function api(
+  url: string,
+  data: unknown,
+  options: ApiOptions & { responseType: "blob" },
+): Promise<Blob>;
+export function api<T = Record<string, unknown>>(
   url: string,
   data?: unknown,
-  options: {
-    userId?: string;
-    signal?: AbortSignal;
-    method?: "GET" | "POST" | "DELETE";
-    keepalive?: boolean;
-  } = {},
-): Promise<T> {
+  options?: ApiOptions,
+): Promise<T>;
+export async function api<T>(
+  url: string,
+  data?: unknown,
+  options: ApiOptions & { responseType?: "blob" } = {},
+): Promise<T | Blob> {
   const method = options.method ?? (data === undefined ? "GET" : "POST");
+  const file = data instanceof Blob ? data : null;
   const response = await fetch(url, {
     method,
     headers: {
-      ...(data === undefined ? {} : { "Content-Type": "application/json" }),
+      ...(data === undefined
+        ? {}
+        : {
+            "Content-Type": file
+              ? file.type || "application/octet-stream"
+              : "application/json",
+          }),
       ...(options.userId ? { "X-Workspace-User": options.userId } : {}),
     },
-    body: data === undefined ? undefined : JSON.stringify(data),
+    body: file ?? (data === undefined ? undefined : JSON.stringify(data)),
     cache: "no-store",
     signal: options.signal,
     keepalive: options.keepalive,
   });
+  if (response.ok && options.responseType === "blob") return response.blob();
   const rawText = await response.text();
   let result: Record<string, unknown> | null = null;
   if (rawText.trim()) {

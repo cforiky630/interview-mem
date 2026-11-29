@@ -11,10 +11,20 @@ import { MAX_REVIEW_ANSWER_LENGTH } from "@/lib/review-queue";
 import type { StoredCard } from "@/lib/types";
 
 export const GET = route(async (request, user) => {
-  const id = z
-    .string()
-    .uuid()
-    .parse(new URL(request.url).searchParams.get("questionId"));
+  const params = new URL(request.url).searchParams;
+  if (params.has("eventId")) {
+    const eventId = z.string().min(1).max(120).parse(params.get("eventId"));
+    const db = await getDb();
+    const [event] = await db
+      .select({ questionAnswer: reviewEvents.questionAnswer })
+      .from(reviewEvents)
+      .where(
+        and(eq(reviewEvents.userId, user.id), eq(reviewEvents.id, eventId)),
+      );
+    if (!event) throw new AppError(404, "找不到这条回顾记录。");
+    return NextResponse.json(event);
+  }
+  const id = z.string().uuid().parse(params.get("questionId"));
   await accessibleQuestion(user.id, id);
   const db = await getDb();
   const [study] = await db

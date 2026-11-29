@@ -1,6 +1,67 @@
+"use client";
+
+import { useState } from "react";
 import { History, ArrowUpRight, RotateCcw, Check } from "lucide-react";
+import { api } from "@/lib/client";
 import type { Workspace, QuestionView } from "@/lib/types";
 import { Activity } from "./dashboard";
+
+function ReviewReference({
+  review,
+  userId,
+}: {
+  review: Workspace["recentReviews"][number];
+  userId: string;
+}) {
+  const [loadedAnswer, setLoadedAnswer] = useState<string | null>();
+  const [pending, setPending] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const answer = review.questionAnswer ?? loadedAnswer;
+
+  async function loadAnswer() {
+    if (answer !== undefined || pending) return;
+    setPending(true);
+    setFailed(false);
+    try {
+      const result = await api<{ questionAnswer: string | null }>(
+        "/api/reviews?eventId=" + encodeURIComponent(review.id),
+        undefined,
+        { userId },
+      );
+      setLoadedAnswer(result.questionAnswer);
+    } catch {
+      setFailed(true);
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return (
+    <details
+      className="past-answer"
+      onToggle={(event) => {
+        if (event.currentTarget.open) void loadAnswer();
+      }}
+    >
+      <summary>当时的参考答案</summary>
+      {answer && <p>{answer}</p>}
+      {pending && <p role="status">正在读取参考答案…</p>}
+      {failed && (
+        <p>
+          参考答案暂时无法读取。{" "}
+          <button
+            type="button"
+            className="text-button"
+            onClick={() => void loadAnswer()}
+          >
+            重试
+          </button>
+        </p>
+      )}
+    </details>
+  );
+}
+
 export function HistoryView({
   data,
   onQuestion,
@@ -75,11 +136,8 @@ export function HistoryView({
                       <p>{r.answer}</p>
                     </details>
                   )}
-                  {r.questionAnswer && (
-                    <details className="past-answer">
-                      <summary>当时的参考答案</summary>
-                      <p>{r.questionAnswer}</p>
-                    </details>
+                  {(r.questionAnswer || r.hasQuestionAnswer) && (
+                    <ReviewReference review={r} userId={data.user.id} />
                   )}
                 </div>
                 <span className="tag">{labels[r.rating]}</span>
@@ -90,9 +148,7 @@ export function HistoryView({
           <div className="empty-state">
             <History size={32} />
             <h3>还没有复习记录</h3>
-            <p>
-              完成任意题目「开始答题」或每日复习自评后，记录会显示在这里。
-            </p>
+            <p>完成任意题目「开始答题」或每日复习自评后，记录会显示在这里。</p>
           </div>
         )}
       </div>

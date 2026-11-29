@@ -1133,7 +1133,7 @@ export function useWorkspaceSync(sessionId: string) {
       try {
         const sendIfNoneMatch =
           silent && dataRef.current !== null && Boolean(etagRef.current);
-        const response = await fetch("/api/workspace", {
+        const response = await fetch("/api/workspace?history=summary", {
           method: "GET",
           headers: {
             ...(sessionId ? { "X-Workspace-User": sessionId } : {}),

@@ -80,11 +80,11 @@ jobs:
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.description=拾忆：面试题整理与间隔复习
-      - name: Start image with PostgreSQL
+      - name: Verify image with PostgreSQL and Redis
         run: |
           docker compose --project-name shiyi-ci pull db redis
           docker compose --project-name shiyi-ci up -d --no-build --pull never --wait --wait-timeout 120
-          curl --fail --silent --show-error http://localhost:3107/api/health
+          node deploy/smoke.mjs http://localhost:3107
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:

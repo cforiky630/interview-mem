@@ -46,29 +46,42 @@ export async function body<T>(
   schema: ZodType<T>,
   limit = 400_000,
 ): Promise<T> {
-  if (Number(request.headers.get("content-length") ?? 0) > limit)
-    throw new AppError(413, "内容过长，请分批导入。");
-  const reader = request.body?.getReader();
-  if (!reader) throw new AppError(400, "缺少请求内容。");
-  let length = 0;
-  const chunks: Uint8Array[] = [];
-  while (true) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    length += value.length;
-    if (length > limit) {
-      await reader.cancel();
-      throw new AppError(413, "内容过长，请分批导入。");
-    }
-    chunks.push(value);
-  }
+  const bytes = await readBodyBytes(request, limit);
   let data: unknown;
   try {
-    data = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    data = JSON.parse(bytes.toString("utf8"));
   } catch {
     throw new AppError(400, "请求格式不正确。");
   }
   return schema.parse(data);
+}
+
+export async function readBodyBytes(
+  request: Request,
+  limit: number,
+  tooLargeMessage = "内容过长，请分批导入。",
+) {
+  if (Number(request.headers.get("content-length") ?? 0) > limit)
+    throw new AppError(413, tooLargeMessage);
+  const reader = request.body?.getReader();
+  if (!reader) throw new AppError(400, "缺少请求内容。");
+  let length = 0;
+  const chunks: Uint8Array[] = [];
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      length += value.length;
+      if (length > limit) {
+        await reader.cancel();
+        throw new AppError(413, tooLargeMessage);
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks, length);
 }
 export function failure(error: unknown) {
   if (error instanceof AppError)
