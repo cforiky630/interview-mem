@@ -17,7 +17,7 @@ import {
   Trash2,
 } from "lucide-react";
 import type { DeckGroupView, DeckView } from "@/lib/types";
-import type { LibraryQuickView } from "@/lib/navigation";
+import { LIBRARY_INBOX_LABEL, type LibraryQuickView } from "@/lib/navigation";
 import {
   ROOT_FOLDER_LABEL,
   buildFolderIndex,
@@ -332,7 +332,7 @@ export function FolderTree({
     },
     {
       id: "inbox",
-      label: "待补答案",
+      label: LIBRARY_INBOX_LABEL,
       icon: <Edit3 size={15} />,
       count: counts.inbox,
       accent: counts.inbox > 0,

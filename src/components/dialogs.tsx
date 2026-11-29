@@ -19,6 +19,7 @@ import {
 } from "@/lib/client";
 import { normalizeTagValue } from "@/lib/markdown-source";
 import { buildFolderIndex, ROOT_FOLDER_LABEL } from "@/lib/folders";
+import { LIBRARY_INBOX_LABEL } from "@/lib/navigation";
 import { Button } from "./ui/button";
 import { Dialog } from "./ui/dialog";
 import { FolderSelectOptions } from "./folder-select-options";
@@ -196,7 +197,7 @@ export function CreateQuestionDialog({
             rows={6}
             maxLength={100_000}
             disabled={busy}
-            placeholder="写下要点、代码块或追问；暂时留空将自动归入「待补答案」…"
+            placeholder={`写下要点、代码块或追问。留空将自动归入「${LIBRARY_INBOX_LABEL}」。`}
           />
         </label>
       </div>
@@ -204,7 +205,7 @@ export function CreateQuestionDialog({
         <span className="muted small">
           {answer.trim()
             ? `已填 ${answer.trim().length} 字（Ctrl/⌘+Enter 保存）`
-            : "答案留空将自动进入待补答案"}
+            : `答案留空将自动归入「${LIBRARY_INBOX_LABEL}」`}
         </span>
         <Button variant="ghost" disabled={busy} onClick={onClose}>
           取消

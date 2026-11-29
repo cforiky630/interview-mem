@@ -1913,6 +1913,47 @@ test("applyLocalWorkspacePatch handles all concept, conceptFolder, deck, and que
   assert.ok(ws, "/api/decks edit must patch locally");
   assert.equal(ws.questions[0].folderPath, "核心算法");
 
+  const moveBody = {
+    action: "moveFolder",
+    folderId: deckCreateRes.id,
+    targetParentId: rootDeckId,
+  };
+  const moveResponse = await decksRoute.POST(req(userP, "/api/decks", moveBody));
+  assert.equal(moveResponse.status, 200);
+  const moveResult = await moveResponse.json();
+  assert.equal(
+    applyLocalWorkspacePatch(ws, "/api/decks", moveBody, {
+      ok: true,
+      folderId: moveBody.folderId,
+    }),
+    null,
+    "A response without the saved placement must refresh from the server",
+  );
+  const moved = applyLocalWorkspacePatch(
+    ws,
+    "/api/decks",
+    { ...moveBody, targetParentId: null },
+    moveResult,
+  );
+  assert.ok(moved, "Use the saved parent even if the local request differs");
+  const saved = await getWs(userP);
+  const affectedFolders = (snapshot: Workspace) =>
+    snapshot.decks
+      .filter(
+        (folder) => folder.id === rootDeckId || folder.id === moveBody.folderId,
+      )
+      .map(({ id, parentId, title, updatedAt, count }) => ({
+        id,
+        parentId,
+        title,
+        updatedAt,
+        count,
+      }));
+  assert.equal(moved.questions[0].folderPath, saved.questions[0].folderPath);
+  assert.deepEqual(affectedFolders(moved), affectedFolders(saved));
+  assert.deepEqual(moved.stats, ws.stats);
+  ws = moved;
+
   // 4. /api/concepts createFolder & create concept -> updates conceptFolders & counts locally
   const cfBody = { action: "createFolder", title: "基础", parentId: null, color: "sage" };
   const cfRes = await (await conceptsRoute.POST(req(userP, "/api/concepts", cfBody))).json();

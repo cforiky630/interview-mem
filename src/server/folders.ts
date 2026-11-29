@@ -9,7 +9,11 @@ import {
   resolveUniqueSiblingTitle,
   validateFolderTitle,
 } from "@/lib/folders";
-import type { DuplicateHit, FolderConflictItem } from "@/lib/types";
+import type {
+  DuplicateHit,
+  FolderConflictItem,
+  FolderPlacement,
+} from "@/lib/types";
 import { contentHash } from "./crypto";
 import { AppError } from "./errors";
 
@@ -568,6 +572,15 @@ export async function editFolderInTx(
     .where(eq(decks.id, current.id));
 }
 
+function folderPlacement({
+  id,
+  parentId,
+  title,
+  updatedAt,
+}: Pick<OwnedFolderRow, keyof FolderPlacement>): FolderPlacement {
+  return { id, parentId, title, updatedAt: updatedAt.toISOString() };
+}
+
 export async function moveFolderInTx(
   tx: DbTx,
   userId: string,
@@ -579,6 +592,7 @@ export async function moveFolderInTx(
 ): Promise<{
   ok: true;
   folderId: string;
+  folder?: FolderPlacement;
   mergedIntoId?: string;
   renamedTitle?: string;
 }> {
@@ -603,7 +617,7 @@ export async function moveFolderInTx(
   const currentParentId =
     folder.parentId && tree.byId.has(folder.parentId) ? folder.parentId : null;
   if (currentParentId === targetParentId) {
-    return { ok: true, folderId: folder.id };
+    return { ok: true, folderId: folder.id, folder: folderPlacement(folder) };
   }
 
   const targetDepth = folderDepth(tree, targetParentId);
@@ -646,24 +660,6 @@ export async function moveFolderInTx(
       await mergeFolderIntoInTx(tx, userId, tree, folder.id, dup.id, now);
       return { ok: true, folderId: dup.id, mergedIntoId: dup.id };
     }
-    // strategy === "keepBoth"
-    const height = folderSubtreeHeight(tree, folder.id);
-    if (targetDepth + height > MAX_FOLDER_DEPTH) {
-      throw new AppError(
-        400,
-        `移动后文件夹层级将超过 ${MAX_FOLDER_DEPTH} 层上限。`,
-      );
-    }
-    const nextTitle = resolveUniqueSiblingTitle(
-      folder.title,
-      siblingLowerKeys(tree, targetParentId, new Set([folder.id])),
-    );
-    await lockOwnedFoldersById(tx, userId, [folder.id, targetParentId]);
-    await tx
-      .update(decks)
-      .set({ parentId: targetParentId, title: nextTitle, updatedAt: now })
-      .where(eq(decks.id, folder.id));
-    return { ok: true, folderId: folder.id, renamedTitle: nextTitle };
   }
 
   const height = folderSubtreeHeight(tree, folder.id);
@@ -674,12 +670,34 @@ export async function moveFolderInTx(
     );
   }
 
+  const renamedTitle = dup
+    ? resolveUniqueSiblingTitle(
+        folder.title,
+        siblingLowerKeys(tree, targetParentId, new Set([folder.id])),
+      )
+    : undefined;
   await lockOwnedFoldersById(tx, userId, [folder.id, targetParentId]);
-  await tx
+  const [moved] = await tx
     .update(decks)
-    .set({ parentId: targetParentId, updatedAt: now })
-    .where(eq(decks.id, folder.id));
-  return { ok: true, folderId: folder.id };
+    .set({
+      parentId: targetParentId,
+      ...(renamedTitle ? { title: renamedTitle } : {}),
+      updatedAt: now,
+    })
+    .where(eq(decks.id, folder.id))
+    .returning({
+      id: decks.id,
+      parentId: decks.parentId,
+      title: decks.title,
+      updatedAt: decks.updatedAt,
+    });
+  if (!moved) throw new AppError(404, "文件夹不存在或没有管理权限。");
+  return {
+    ok: true,
+    folderId: moved.id,
+    folder: folderPlacement(moved),
+    ...(renamedTitle ? { renamedTitle: moved.title } : {}),
+  };
 }
 
 export async function dissolveFolderInTx(

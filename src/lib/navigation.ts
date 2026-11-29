@@ -18,6 +18,8 @@ export type LibraryQuickView =
   | "archived"
   | "trash";
 
+export const LIBRARY_INBOX_LABEL = "待整理";
+
 export type RouteState = {
   view: AppView;
   deckId?: string | null;

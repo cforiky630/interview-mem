@@ -47,7 +47,7 @@ import type {
   QuestionView,
   Workspace,
 } from "@/lib/types";
-import type { LibraryQuickView } from "@/lib/navigation";
+import { LIBRARY_INBOX_LABEL, type LibraryQuickView } from "@/lib/navigation";
 import {
   RequestError,
   batchMoveQuestionsToFolder,
@@ -137,7 +137,7 @@ export type LibraryProps = {
 const QUICK_VIEW_TITLES: Record<LibraryQuickView, string> = {
   recent: "最近打开",
   favorites: "收藏",
-  inbox: "待补答案",
+  inbox: LIBRARY_INBOX_LABEL,
   duplicates: "重复内容",
   archived: "已归档",
   trash: "回收站",
@@ -820,7 +820,7 @@ export function Library({
                 },
                 {
                   id: "inbox" as const,
-                  label: "待补答案",
+                  label: LIBRARY_INBOX_LABEL,
                   icon: Edit3,
                   count: quickCounts.inbox,
                 },
@@ -1652,7 +1652,7 @@ export function Library({
                             </strong>
                             {q.needsEditing && (
                               <span className="pill-badge is-warn">
-                                待补答案
+                                {LIBRARY_INBOX_LABEL}
                               </span>
                             )}
                             {majorDue ? (

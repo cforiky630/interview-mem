@@ -683,6 +683,7 @@ test("folder tree enforces Finder name validation, sibling uniqueness, cycle/dep
     }),
   );
   assert.equal(mergeMove.status, 200);
+  assert.equal((await mergeMove.json()).mergedIntoId, redisB.id);
   assert.notEqual(
     await getEtag(alice),
     etagBeforeMove,
@@ -718,8 +719,27 @@ test("folder tree enforces Finder name validation, sibling uniqueness, cycle/dep
     }),
   );
   assert.equal(keepBothRes.status, 200);
+  const kept = await keepBothRes.json();
   ws = await getWs(alice);
-  assert.equal(ws.decks.find((d) => d.id === keepSrc.id)?.title, "Redis (2)");
+  const saved = ws.decks.find((d) => d.id === keepSrc.id);
+  assert.ok(saved);
+  assert.equal(saved.title, "Redis (2)");
+  assert.equal(kept.renamedTitle, saved.title);
+  assert.deepEqual(kept.folder, {
+    id: saved.id,
+    parentId: boxB.id,
+    title: saved.title,
+    updatedAt: saved.updatedAt,
+  });
+  const sameLocation = await decksRoute.POST(
+    req(alice, "/api/decks", {
+      action: "moveFolder",
+      folderId: keepSrc.id,
+      targetParentId: boxB.id,
+    }),
+  );
+  assert.equal(sameLocation.status, 200);
+  assert.deepEqual((await sameLocation.json()).folder, kept.folder);
 
   // 6. Edge case: dissolving "SameName / SameName" lifts child cleanly without self-collision!
   const { deck: outerSame } = await (

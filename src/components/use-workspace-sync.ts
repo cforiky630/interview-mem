@@ -10,6 +10,7 @@ import type {
   ConceptFolderView,
   ConceptView,
   DeckView,
+  FolderPlacement,
   QuestionAnnotation,
   QuestionView,
   StoredCard,
@@ -656,31 +657,31 @@ export function applyLocalWorkspacePatch(
       };
     }
 
-    if (
-      action === "moveFolder" &&
-      typeof body.folderId === "string" &&
-      !result.mergedIntoId
-    ) {
-      const folderId = body.folderId;
-      const targetParentId =
-        typeof body.targetParentId === "string" ? body.targetParentId : null;
-      const renamedTitle =
-        typeof result.renamedTitle === "string"
-          ? result.renamedTitle
-          : undefined;
-      const nowIso = new Date().toISOString();
+    if (action === "moveFolder" && !result.mergedIntoId) {
+      const placement = result.folder as Partial<FolderPlacement> | undefined;
+      if (
+        typeof placement?.id !== "string" ||
+        placement.id !== body.folderId ||
+        (placement.parentId !== null &&
+          typeof placement.parentId !== "string") ||
+        typeof placement.title !== "string" ||
+        typeof placement.updatedAt !== "string"
+      ) {
+        return null;
+      }
+      const { id, parentId, title, updatedAt } = placement;
+      if (
+        !prev.decks.some((d) => d.id === id && d.isOwner) ||
+        (parentId !== null &&
+          !prev.decks.some((d) => d.id === parentId && d.isOwner))
+      ) {
+        return null;
+      }
       const updatedDecks = prev.decks.map((d) =>
-        d.id === folderId
-          ? {
-              ...d,
-              parentId: targetParentId,
-              ...(renamedTitle ? { title: renamedTitle } : {}),
-              updatedAt: nowIso,
-            }
-          : d,
+        d.id === id ? { ...d, parentId, title, updatedAt } : d,
       );
       const nextQuestions = refreshQuestionPaths(updatedDecks, prev.questions);
-      const { decks, total, due, newCount } = recomputeDeckCounts(
+      const { decks } = recomputeDeckCounts(
         updatedDecks,
         nextQuestions,
         Date.now(),
@@ -689,12 +690,6 @@ export function applyLocalWorkspacePatch(
         ...prev,
         decks,
         questions: nextQuestions,
-        stats: {
-          ...prev.stats,
-          total,
-          due,
-          new: newCount,
-        },
       };
     }
 

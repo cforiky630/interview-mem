@@ -1298,14 +1298,6 @@ strong {
   justify-content: space-between;
 }
 
-.nav-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--accent);
-  margin-left: auto;
-}
-
 .sidebar-decks > .nav-section-label {
   padding-top: 14px;
 }

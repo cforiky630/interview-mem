@@ -16,7 +16,6 @@ import {
   RotateCcw,
   Rss,
   Star,
-  Inbox,
   History,
   LogOut,
   Menu,
@@ -75,6 +74,7 @@ import {
   type Palette,
 } from "@/lib/theme";
 import {
+  LIBRARY_INBOX_LABEL,
   buildSearchFromRoute,
   extractAuthorParam,
   extractSubscribeParam,
@@ -1350,6 +1350,9 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
   const isReaderView =
     (view === "question" && Boolean(currentQuestion)) ||
     (view === "review" && reviewSessionActive && Boolean(currentReview));
+  const readingFromInbox =
+    origin.current.view === "inbox" ||
+    (origin.current.view === "library" && origin.current.quickView === "inbox");
   const readingList = readingIds.length
     ? readingIds
         .map((id) => data.questions.find((q) => q.id === id))
@@ -1363,7 +1366,7 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
           if (origin.current.view === "archived") return q.archived;
           if (q.archived) return false;
           if (origin.current.view === "favorites") return q.favorite;
-          if (origin.current.view === "inbox") return q.needsEditing;
+          if (readingFromInbox) return q.isOwner && q.needsEditing;
           if (origin.current.deckId === null)
             return q.isOwner && q.deckId === null;
           if (origin.current.deckId !== undefined) {
@@ -1393,7 +1396,7 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
     concepts: "返回概念",
     history: "返回记录",
     catalog: "返回发现资料",
-    inbox: "返回待整理",
+    inbox: "返回" + LIBRARY_INBOX_LABEL,
     favorites: "返回收藏",
   };
   const reviewReturnLabel = returnLabels[reviewOrigin?.view ?? "today"] ?? "回到今日";
@@ -1572,7 +1575,6 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
         <nav className="secondary-nav">
           {[
             { id: "favorites" as const, label: "我的收藏", icon: Star },
-            { id: "inbox" as const, label: "待整理", icon: Inbox },
             { id: "history" as const, label: "回顾记录", icon: History },
           ].map(({ id, label, icon: Icon }) => (
             <button
@@ -1582,10 +1584,6 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
             >
               <Icon size={17} strokeWidth={1.5} />
               <span>{label}</span>
-              {id === "inbox" &&
-                data.questions.some((q) => q.needsEditing && !q.archived) && (
-                  <span className="nav-dot" />
-                )}
             </button>
           ))}
         </nav>
@@ -1726,7 +1724,13 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
               ) : displayedView === "library" ? (
                 <strong>{ROOT_FOLDER_LABEL}</strong>
               ) : displayedView === "favorites" || displayedView === "inbox" || displayedView === "archived" ? (
-                <strong>{{ favorites: "我的收藏", inbox: "待补答案", archived: "已归档" }[displayedView]}</strong>
+                <strong>
+                  {{
+                    favorites: "我的收藏",
+                    inbox: LIBRARY_INBOX_LABEL,
+                    archived: "已归档",
+                  }[displayedView]}
+                </strong>
               ) : displayedView === "question" ? (
                 <>
                   <button
@@ -1740,7 +1744,7 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
                         library: ROOT_FOLDER_LABEL,
                         concepts: "概念",
                         favorites: "我的收藏",
-                        inbox: "待补答案",
+                        inbox: LIBRARY_INBOX_LABEL,
                         archived: "已归档",
                         history: "回顾记录",
                         review: "答题",
@@ -1916,7 +1920,7 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
               onSearch={() => setGlobalSearchOpen(true)}
               onCatalog={() => navigate("catalog")}
               onLibrary={() => navigate("library")}
-              onInbox={() => navigate("inbox")}
+              onInbox={() => selectLibraryQuickView("inbox")}
               onSeed={async () => {
                 const result = await mutate("/api/workspace", {});
                 if (result)
@@ -2048,13 +2052,13 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
                     ? "返回记录"
                     : origin.current.view === "review"
                       ? "返回答题"
-                      : origin.current.view === "inbox"
-                      ? "返回待整理"
-                      : origin.current.view === "favorites"
-                        ? "返回收藏"
-                        : origin.current.view === "today"
-                          ? "返回今日"
-                          : "返回资料"
+                      : readingFromInbox
+                        ? "返回" + LIBRARY_INBOX_LABEL
+                        : origin.current.view === "favorites"
+                          ? "返回收藏"
+                          : origin.current.view === "today"
+                            ? "返回今日"
+                            : "返回资料"
               }
               prevNext={
                 readingIndex !== -1 && readingList.length > 1
@@ -2127,7 +2131,7 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
               onStartCram={startCram}
               onOpenDeck={(targetDeck) => openDeck(targetDeck)}
               onOpenHistory={() => navigate("history")}
-              onOpenInbox={() => navigate("inbox")}
+              onOpenInbox={() => selectLibraryQuickView("inbox")}
               onImport={() => openImport(null)}
             />
           )}

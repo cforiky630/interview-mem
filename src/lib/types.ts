@@ -156,6 +156,11 @@ export type DeckView = {
   releaseSummary: string;
   sourceDeleted: boolean;
 };
+export type FolderPlacement = Pick<
+  DeckView,
+  "id" | "parentId" | "title" | "updatedAt"
+>;
+
 export type CatalogDeck = {
   id: string;
   title: string;
