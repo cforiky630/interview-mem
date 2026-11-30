@@ -154,6 +154,7 @@ export const POST = route(async (request, user) => {
       );
       const baseMs = await nextQuestionBaseMs(tx, user.id);
       let insertSeq = 0;
+      const newQuestions: (typeof questions.$inferInsert)[] = [];
       for (const q of parsed) {
         const hash = contentHash(q.title, q.answer);
         if (knownHashes.has(hash) || knownTitles.has(normalizeTitle(q.title))) {
@@ -161,9 +162,7 @@ export const POST = route(async (request, user) => {
           continue;
         }
         const ts = new Date(baseMs + insertSeq++);
-        const inserted = await tx
-          .insert(questions)
-          .values({
+        newQuestions.push({
             id: crypto.randomUUID(),
             importId: data.batchId,
             deckId: data.deckId,
@@ -176,14 +175,14 @@ export const POST = route(async (request, user) => {
             contentHash: hash,
             createdAt: ts,
             updatedAt: ts,
-          })
-          .returning({ id: questions.id });
-        if (inserted.length) {
-          added++;
-          knownHashes.add(hash);
-          if (data.inputType === "questions")
-            knownTitles.add(normalizeTitle(q.title));
-        } else duplicates++;
+          });
+        knownHashes.add(hash);
+        if (data.inputType === "questions") knownTitles.add(normalizeTitle(q.title));
+      }
+      for (let offset = 0; offset < newQuestions.length; offset += 100) {
+        const batch = newQuestions.slice(offset, offset + 100);
+        await tx.insert(questions).values(batch);
+        added += batch.length;
       }
       await tx
         .update(imports)
@@ -195,7 +194,7 @@ export const POST = route(async (request, user) => {
         .where(eq(decks.id, data.deckId));
       return { added, duplicates };
     });
-    return withWorkspaceEtag(user.id, NextResponse.json(result));
+    return withWorkspaceEtag(user.id, NextResponse.json(result), request);
   } catch (error) {
     await db
       .update(imports)

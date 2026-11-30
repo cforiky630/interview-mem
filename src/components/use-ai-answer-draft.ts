@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { api, RequestError } from "@/lib/client";
 import type { QuestionView, Workspace } from "@/lib/types";
+import { hasQuestionAnswer } from "@/lib/review-queue";
 import {
   practiceDraftKey,
   readPracticeDraft,
@@ -93,7 +94,7 @@ export function useAiAnswerDraft(
     }
   }
   function open(q: QuestionView) {
-    if (!data || !q.isOwner || q.archived || q.answer.trim()) return;
+    if (!data || !q.isOwner || q.archived || hasQuestionAnswer(q)) return;
     stop();
     let saved = { answer: "", instructions: "" };
     try {

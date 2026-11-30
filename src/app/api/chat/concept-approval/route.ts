@@ -12,5 +12,5 @@ const schema = z.strictObject({
 export const POST = route(async (request, user) => {
   const { messageId, decision } = await body(request, schema, 256);
   const approval = await decideConceptApproval(user.id, messageId, decision);
-  return withWorkspaceEtag(user.id, NextResponse.json({ approval }));
+  return withWorkspaceEtag(user.id, NextResponse.json({ approval }), request);
 }, true);

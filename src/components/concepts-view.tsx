@@ -38,6 +38,7 @@ import type {
   ConceptFolderView,
   ConceptView,
   FolderConflictItem,
+  QuestionAnnotation,
   QuestionAnnotationColor,
   QuestionView,
   Workspace,
@@ -60,6 +61,7 @@ import {
 } from "@/lib/concepts";
 import { MAX_FOLDER_DEPTH } from "@/lib/folders";
 import {
+  api,
   RequestError,
   createConcept,
   deleteConcept,
@@ -1099,8 +1101,23 @@ export function ConceptsView({
   const currentFolderId = activeFolder ? activeFolder.id : null;
   const [mentionId, setMentionId] = useState<string | null>(null);
   const mentionedConcept = concepts.find((concept) => concept.id === mentionId);
+  const [remoteMentions, setRemoteMentions] = useState<{ id: string; questions: Set<string> }>();
+  useEffect(() => {
+    if (!data.compact || !mentionId) return;
+    const controller = new AbortController();
+    const params = new URLSearchParams({ mode: "concept", q: mentionId });
+    void api<{ ids: string[] }>("/api/workspace/search?" + params, undefined, {
+      userId: data.user.id, signal: controller.signal,
+    }).then(({ ids }) => {
+      if (!controller.signal.aborted)
+        setRemoteMentions({ id: mentionId, questions: new Set(ids) });
+    }).catch(() => {});
+    return () => controller.abort();
+  }, [data.compact, data.user.id, mentionId, mentionedConcept?.updatedAt]);
   const mentions = useMemo(() => {
     if (!mentionedConcept) return [];
+    if (remoteMentions?.id === mentionedConcept.id)
+      return data.questions.filter((question) => remoteMentions.questions.has(question.id));
     const term = [mentionedConcept];
     const matcher = buildConceptMatcherPattern(term);
     return data.questions.filter(
@@ -1108,7 +1125,7 @@ export function ConceptsView({
         (findConceptMatchesInText(question.title, term, matcher).length > 0 ||
           findConceptMatchesInText(question.answer, term, matcher).length > 0),
     );
-  }, [mentionedConcept, data.questions]);
+  }, [mentionedConcept, data.questions, remoteMentions]);
 
   // Search state (subtree-scoped by default inside a folder, toggleable to global).
   const [search, setSearch] = useState("");
@@ -1198,22 +1215,40 @@ export function ConceptsView({
     setSelectMode(false);
   }, []);
 
+  const annotationSignature = useMemo(() => data.questions
+    .filter((question) => question.annotationCount || question.annotations.length)
+    .map(({ id, annotationsVersion }) => id + ":" + annotationsVersion).join(","), [data.questions]);
+  const [remoteAnnotations, setRemoteAnnotations] = useState<{ questionId: string; annotations: QuestionAnnotation[] }[]>();
+  useEffect(() => {
+    if (!data.compact || !annotationSignature) {
+      setRemoteAnnotations(undefined);
+      return;
+    }
+    const controller = new AbortController();
+    void api<{ questionId: string; annotations: QuestionAnnotation[] }[]>("/api/concepts?context=annotations",
+      undefined, { userId: data.user.id, signal: controller.signal })
+      .then((rows) => {
+        if (!controller.signal.aborted) setRemoteAnnotations(rows);
+      }).catch(() => {});
+    return () => controller.abort();
+  }, [annotationSignature, data.compact, data.user.id]);
+  const annotationRows = useMemo(() => remoteAnnotations ?? data.questions.map((question) => ({
+    questionId: question.id,
+    annotations: question.annotations,
+  })), [data.questions, remoteAnnotations]);
   const conceptSources = useMemo(
     () =>
       buildConceptSources(
         data.concepts ?? [],
         data.questions,
-        data.questions.map((question) => ({
-          questionId: question.id,
-          annotations: question.annotations,
-        })),
+        annotationRows,
       ),
-    [data.concepts, data.questions],
+    [annotationRows, data.concepts, data.questions],
   );
 
   const legacyAnnotations = useMemo(() => {
     const items: { questionId: string; annotationId: string }[] = [];
-    for (const q of data.questions) {
+    for (const q of annotationRows) {
       for (const a of q.annotations ?? []) {
         const trimmed = a.quote.trim();
         if (
@@ -1221,12 +1256,12 @@ export function ConceptsView({
           trimmed.length > 0 &&
           trimmed.length <= MAX_CONCEPT_TERM_LENGTH
         ) {
-          items.push({ questionId: q.id, annotationId: a.id });
+          items.push({ questionId: q.questionId, annotationId: a.id });
         }
       }
     }
     return items;
-  }, [data.questions]);
+  }, [annotationRows]);
 
   const breadcrumbs = useMemo(
     () => (activeFolder ? index.breadcrumbsOf(activeFolder.id) : []),

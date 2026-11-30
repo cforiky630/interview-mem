@@ -61,6 +61,14 @@ export type ConceptView = {
 };
 export type QuestionView = {
   id: string;
+  detailLoaded?: boolean;
+  detailStale?: boolean;
+  detailTarget?: QuestionDetailVersions;
+  hasAnswer?: boolean;
+  noteLength?: number;
+  annotationCount?: number;
+  duplicateKey?: string;
+  releaseVersion?: number;
   sourceQuestionId?: string;
   deckId: string | null;
   groupId: string | null;
@@ -87,6 +95,25 @@ export type QuestionView = {
   studyVersion: number;
   reviewedRevision: number;
   validation?: ContentValidationView | null;
+};
+
+export type QuestionDetailVersions = Pick<QuestionView,
+  "revision" | "noteVersion" | "annotationsVersion"
+>;
+
+export type WorkspaceCardPatch = Pick<QuestionView,
+  "id" | "favorite" | "noteVersion" | "noteLength" | "annotationsVersion" |
+  "annotationCount" | "fsrs" | "studyVersion" | "reviewedRevision"
+>;
+
+export type WorkspaceSyncResponse =
+  | { cursor: string; workspace: Workspace }
+  | { cursor: string; cards?: WorkspaceCardPatch[]; questions?: QuestionView[]; removed?: string[];
+      overview?: WorkspaceReviewOverview;
+      concepts?: Pick<Workspace, "concepts" | "conceptFolders"> };
+
+export type WorkspaceReviewOverview = Pick<Workspace, "activity" | "recentReviews"> & {
+  stats: Omit<Workspace["stats"], "due" | "new" | "total">;
 };
 export type DuplicateHit = {
   id: string;
@@ -246,6 +273,8 @@ export type TrashedQuestion = {
   expiresAt: string;
 };
 export type Workspace = {
+  compact?: boolean;
+  preview?: import("./workspace-viewport").WorkspacePreview;
   user: { id: string; name: string; email: string };
   decks: DeckView[];
   questions: QuestionView[];
@@ -351,6 +380,8 @@ export type ChatMessage = {
 export type ConversationScope = "question" | "deck" | "workspace";
 export type Conversation = {
   id: string;
+  messagesLoaded?: boolean;
+  historyLabel?: string;
   scope?: ConversationScope;
   deckId?: string | null;
   questionId: string | null;

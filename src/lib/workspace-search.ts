@@ -1,11 +1,12 @@
 import { CONCEPT_ROOT_LABEL } from "./concepts";
 import { compareNaturalNames, ROOT_FOLDER_LABEL } from "./folders";
 import type { ConceptView, QuestionView } from "./types";
+import { extractNoteAliases, normalizedNoteTitle } from "./markdown-source";
 
 export type SearchKind = "question" | "concept";
 export type SearchFilter = "all" | SearchKind;
 
-type SearchQuestion = Pick<
+export type SearchQuestion = Pick<
   QuestionView,
   | "id"
   | "title"
@@ -34,6 +35,48 @@ export type WorkspaceSearchResult = {
 
 export function searchTerms(query: string) {
   return [...new Set(query.trim().toLowerCase().split(/\s+/).filter(Boolean))];
+}
+
+export function matchesQuestionSearch(
+  question: SearchQuestion,
+  terms: readonly string[],
+  scope: "library" | "ai",
+) {
+  const answer = question.answer.slice(0, scope === "library" ? 1200 : 600);
+  const note = scope === "library" ? "\n" + question.note.slice(0, 400) : "";
+  const text =
+    `${question.title}\n${question.tags.join(" ")}\n${question.folderPath}\n${answer}${note}`.toLowerCase();
+  return terms.every((term) => text.includes(term));
+}
+
+export function linkedQuestionIds(
+  questions: readonly (Pick<
+    SearchQuestion,
+    "id" | "archived" | "title" | "answer"
+  > & {
+    validation?: { sourcePath: string } | null;
+  })[],
+  target: string,
+) {
+  const normalized = normalizedNoteTitle(target);
+  if (!normalized) return [];
+  const active = questions.filter((question) => !question.archived);
+  const exact = active.filter(
+    (question) =>
+      normalizedNoteTitle(question.title) === normalized ||
+      normalizedNoteTitle(question.validation?.sourcePath ?? "") ===
+        normalized ||
+      extractNoteAliases(question.answer).some(
+        (alias) => normalizedNoteTitle(alias) === normalized,
+      ),
+  );
+  return (
+    exact.length
+      ? exact
+      : active.filter((question) =>
+          normalizedNoteTitle(question.title).startsWith(normalized),
+        )
+  ).map((question) => question.id);
 }
 
 function matchSnippet(field: string, terms: string[]) {

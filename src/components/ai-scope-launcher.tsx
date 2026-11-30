@@ -3,7 +3,9 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Folder, ChevronRight, Search, Sparkles } from "lucide-react";
 import type { DeckView, QuestionView, Workspace } from "@/lib/types";
 import { buildFolderIndex, ROOT_FOLDER_LABEL } from "@/lib/folders";
-import { isQuestionDue } from "@/lib/review-queue";
+import { hasQuestionAnswer, isQuestionDue } from "@/lib/review-queue";
+import { matchesQuestionSearch } from "@/lib/workspace-search";
+import { useWorkspaceMatches } from "./use-workspace-matches";
 
 type DeckFilter = "all" | "needsEditing" | "due";
 
@@ -94,30 +96,29 @@ export function ScopeLauncher({
     let needsEditing = 0;
     for (const q of activePool) {
       if (q.needsEditing) needsEditing += 1;
-      if (q.answer.trim() && isQuestionDue(q, now)) due += 1;
+      if (hasQuestionAnswer(q) && isQuestionDue(q, now)) due += 1;
     }
     return { total: activePool.length, due, needsEditing };
   }, [activePool]);
 
+  const remoteMatches = useWorkspaceMatches(data.user.id, query.trim().toLowerCase(), "ai", data.compact);
   const matches = useMemo(() => {
     const now = Date.now();
     const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
     return activePool
       .filter((q) => {
         if (filter === "needsEditing" && !q.needsEditing) return false;
-        if (filter === "due" && (!q.answer.trim() || !isQuestionDue(q, now)))
+        if (filter === "due" && (!hasQuestionAnswer(q) || !isQuestionDue(q, now)))
           return false;
         if (!terms.length) return true;
-        const haystack =
-          `${q.title}\n${q.tags.join(" ")}\n${q.folderPath}\n${q.answer.slice(0, 600)}`.toLowerCase();
-        return terms.every((term) => haystack.includes(term));
+        return remoteMatches ? remoteMatches.has(q.id) : matchesQuestionSearch(q, terms, "ai");
       })
       .sort((a, b) => {
         if (a.needsEditing !== b.needsEditing) return a.needsEditing ? -1 : 1;
         return Date.parse(b.updatedAt) - Date.parse(a.updatedAt);
       })
       .slice(0, 24);
-  }, [activePool, query, filter]);
+  }, [activePool, query, filter, remoteMatches]);
 
   return (
     <div className="ai-launcher">

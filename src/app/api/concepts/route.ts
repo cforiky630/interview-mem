@@ -1,6 +1,10 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import { sql } from "drizzle-orm";
+import { getDb } from "@/db";
+import type { QuestionAnnotation } from "@/lib/types";
 import { body, route } from "@/server/api";
+import { questionIdSchema } from "@/server/resource-ids";
 import { MAX_CONCEPTS, MAX_CONCEPT_GROUP_LENGTH } from "@/lib/concepts";
 import { MAX_FOLDER_TITLE_LENGTH } from "@/lib/folders";
 import {
@@ -52,7 +56,7 @@ const schema = z.discriminatedUnion("action", [
     folderId: folderIdSchema.nullable().optional(),
     groupName: groupNameSchema.optional(),
     color: colorSchema.optional().default("accent"),
-    sourceQuestionId: z.string().uuid().nullable().optional().default(null),
+    sourceQuestionId: questionIdSchema.nullable().optional().default(null),
   }),
   z.object({
     action: z.literal("edit"),
@@ -128,7 +132,7 @@ const schema = z.discriminatedUnion("action", [
     items: z
       .array(
         z.object({
-          questionId: z.string().uuid(),
+          questionId: questionIdSchema,
           annotationId: z.string().trim().min(1).max(120),
         }),
       )
@@ -139,7 +143,23 @@ const schema = z.discriminatedUnion("action", [
   }),
 ]);
 
-export const GET = route(async (_request, user) => {
+export const GET = route(async (request, user) => {
+  if (new URL(request.url).searchParams.get("context") === "annotations") {
+    const db = await getDb();
+    const result = await db.execute<{ questionId: string; annotations: QuestionAnnotation[] }>(sql`
+      with visible(id) as (
+        select id from questions where owner_id = ${user.id} and deleted_at is null and purged_at is null
+        union
+        select item->>'id' from subscriptions s
+        join deck_releases r on r.deck_id = s.deck_id and r.version = s.seen_version
+        cross join lateral jsonb_array_elements(r.question_summaries) as item
+        where s.user_id = ${user.id}
+      )
+      select c.question_id as "questionId", c.annotations from study_cards c join visible v on v.id = c.question_id
+      where c.user_id = ${user.id} and jsonb_array_length(c.annotations) > 0
+    `);
+    return NextResponse.json(result.rows);
+  }
   return NextResponse.json(await listConcepts(user.id));
 });
 
@@ -269,5 +289,5 @@ export const POST = route(async (request, user) => {
     }),
   );
   })();
-  return withWorkspaceEtag(user.id, response);
+  return withWorkspaceEtag(user.id, response, request);
 }, true);

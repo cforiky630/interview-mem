@@ -2,6 +2,7 @@
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   useTransition,
@@ -36,6 +37,7 @@ import {
 import { toast } from "sonner";
 import { authClient } from "@/lib/auth-client";
 import {
+  api,
   applyAllDeckUpdates,
   applyDeckUpdate,
   dismissDeckUpdate,
@@ -57,7 +59,8 @@ import {
   saveReviewSession,
   type ReviewSession,
 } from "@/lib/review-session";
-import { extractNoteAliases, normalizedNoteTitle } from "@/lib/markdown-source";
+import { normalizedNoteTitle } from "@/lib/markdown-source";
+import { linkedQuestionIds } from "@/lib/workspace-search";
 import {
   practiceDraftKey,
   readPracticeDraft,
@@ -123,7 +126,8 @@ const ReviewHub = dynamic(
 import { useAiAnswerDraft } from "./use-ai-answer-draft";
 import { useAppShortcuts } from "./use-app-shortcuts";
 import { usePageScroll } from "./use-page-scroll";
-import { useWorkspaceSync } from "./use-workspace-sync";
+import { browserWorkspaceViewport, loadWorkspaceBootstrap, useWorkspaceSync, type WorkspaceBootstrap } from "./use-workspace-sync";
+import { viewportQuery } from "@/lib/workspace-viewport";
 import { UserMenu } from "./user-menu";
 import type { AiIslandMode, AiTrigger } from "./ai-island";
 const AiIsland = dynamic(
@@ -300,10 +304,25 @@ function SidebarMobileAppearance() {
 
 export function StudyApp() {
   const { data: session, isPending } = authClient.useSession();
+  const initial = useRef<Promise<WorkspaceBootstrap | null> | null>(null);
+  const resolvedSession = useRef(false);
+  const [bootUser, setBootUser] = useState<string>();
+  const preload = useCallback(() => (
+    initial.current ??= loadWorkspaceBootstrap().catch(() => null)
+  ), []);
   useEffect(() => {
     initAppearance();
-  }, []);
-  if (isPending)
+    let active = true;
+    void preload().then((result) => {
+      if (active) setBootUser(result?.workspace.user.id);
+    });
+    return () => {
+      active = false;
+    };
+  }, [preload]);
+  if (!isPending) resolvedSession.current = true;
+  const sessionId = session?.user.id ?? (isPending && !resolvedSession.current ? bootUser : undefined);
+  if (isPending && !sessionId)
     return (
       <div className="app-loading">
         <span className="brand-mark">
@@ -313,11 +332,14 @@ export function StudyApp() {
         <Loader2 size={20} className="spin" />
       </div>
     );
-  if (!session) return <AuthScreen />;
-  return <WorkspaceApp key={session.user.id} sessionId={session.user.id} />;
+  if (!sessionId) return <AuthScreen />;
+  return <WorkspaceApp key={sessionId} sessionId={sessionId} preload={preload} />;
 }
 
-function WorkspaceApp({ sessionId }: { sessionId: string }) {
+function WorkspaceApp({ sessionId, preload }: {
+  sessionId: string;
+  preload: () => Promise<WorkspaceBootstrap | null>;
+}) {
   const initialRoute = useRef<RouteState | null>(null);
   const initialShared = useRef<string | null>(null);
   const initialAuthor = useRef<string | null>(null);
@@ -341,7 +363,10 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
     pending,
     refresh,
     mutate,
-  } = useWorkspaceSync(sessionId);
+    loadQuestion,
+    loadWorkspaceIndex,
+    expandWorkspaceList,
+  } = useWorkspaceSync(sessionId, preload);
   const device = useDeviceProfile();
   const [view, setView] = useState<View>(initialRoute.current.view);
   const [navigationTarget, setNavigationTarget] = useState<View>(
@@ -516,8 +541,15 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
   const [reviewBusy, setReviewBusy] = useState(false);
   const grading = useRef(false);
   const queueQuestion = currentSession?.queue[currentSession.index];
+  const questionsById = useMemo(() => {
+    const byId = new Map<string, QuestionView>();
+    for (const question of data?.questions ?? []) {
+      if (!byId.has(question.id)) byId.set(question.id, question);
+    }
+    return byId;
+  }, [data?.questions]);
   const latestReview = queueQuestion
-    ? data?.questions.find((question) => question.id === queueQuestion.id)
+    ? questionsById.get(queueQuestion.id)
     : undefined;
   const heldReview =
     currentSession &&
@@ -526,7 +558,8 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
       ? activeReview.question
       : undefined;
   const canStartReview =
-    latestReview &&
+    !data?.preview && latestReview &&
+    latestReview.detailLoaded !== false &&
     isQuestionReviewable(latestReview) &&
     (currentSession?.mode === "cram" ||
       latestReview.studyVersion === queueQuestion?.studyVersion);
@@ -647,28 +680,22 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
   const viewRef = useRef(view);
   viewRef.current = view;
   useEffect(() => {
-    function openLinkedNote(event: Event) {
+    const controller = new AbortController();
+    async function openLinkedNote(event: Event) {
       const target = (event as CustomEvent<unknown>).detail;
       if (typeof target !== "string" || !data) return;
-      const normalized = normalizedNoteTitle(target);
-      if (!normalized) return;
-      const exact = data.questions.filter(
-        (q) =>
-          !q.archived &&
-          (normalizedNoteTitle(q.title) === normalized ||
-            normalizedNoteTitle(q.validation?.sourcePath ?? "") ===
-              normalized ||
-            extractNoteAliases(q.answer).some(
-              (alias) => normalizedNoteTitle(alias) === normalized,
-            )),
-      );
-      const matches = exact.length
-        ? exact
-        : data.questions.filter(
-            (q) =>
-              !q.archived &&
-              normalizedNoteTitle(q.title).startsWith(normalized),
-          );
+      if (!normalizedNoteTitle(target)) return;
+      let matches: string[];
+      try {
+        matches = data.compact
+          ? (await api<{ ids: string[] }>("/api/workspace/search?" + new URLSearchParams({ mode: "link", q: target }),
+            undefined, { userId: data.user.id, signal: controller.signal })).ids
+          : linkedQuestionIds(data.questions, target);
+      } catch {
+        if (!controller.signal.aborted) toast.error("暂时无法读取关联条目。");
+        return;
+      }
+      if (controller.signal.aborted) return;
       if (matches.length !== 1) {
         toast.info(
           matches.length
@@ -677,10 +704,13 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
         );
         return;
       }
-      openQuestionRef.current(matches[0], []);
+      openQuestionRef.current({ id: matches[0] }, []);
     }
     window.addEventListener("shiyi:open-note", openLinkedNote);
-    return () => window.removeEventListener("shiyi:open-note", openLinkedNote);
+    return () => {
+      controller.abort();
+      window.removeEventListener("shiyi:open-note", openLinkedNote);
+    };
   }, [data?.questions]);
   useEffect(() => {
     if (!sessionId) return;
@@ -1103,7 +1133,7 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
     setSidebarOpen(false);
   }
 
-  function startReview(
+  async function startReview(
     targetDeck?: string,
     single?: QuestionView,
     targetGroup?: string | null,
@@ -1113,12 +1143,14 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
       beginReview([single], "fsrs");
       return;
     }
+    const workspace = data.preview ? await loadWorkspaceIndex() : data;
+    if (!workspace) return;
     const scope = targetDeck
-      ? folderQuestionScope(buildFolderIndex(data.decks), targetDeck, targetGroup)
+      ? folderQuestionScope(buildFolderIndex(workspace.decks), targetDeck, targetGroup)
       : {};
-    const { queue } = buildReviewQueue(data.questions, {
-      dailyNewLimit: data.settings.dailyNewLimit,
-      newLearnedToday: data.stats.newLearnedToday,
+    const { queue } = buildReviewQueue(workspace.questions, {
+      dailyNewLimit: workspace.settings.dailyNewLimit,
+      newLearnedToday: workspace.stats.newLearnedToday,
       ...scope,
     });
     beginReview(queue, "fsrs");
@@ -1171,11 +1203,17 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
   }
 
   async function favorite(question: QuestionView) {
-    await mutate("/api/questions", {
-      action: "favorite",
-      id: question.id,
-      favorite: !question.favorite,
-    });
+    if (favoriteInFlight.current.has(question.id)) return;
+    favoriteInFlight.current.add(question.id);
+    try {
+      await mutate("/api/questions", {
+        action: "favorite",
+        id: question.id,
+        favorite: !question.favorite,
+      });
+    } finally {
+      favoriteInFlight.current.delete(question.id);
+    }
   }
   function confirmReviewRevision(nextAction: "提交评分" | "使用 AI 点评") {
     if (!currentSession) return;
@@ -1253,7 +1291,42 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
       setReviewBusy(false);
     }
   }
-  const currentQuestion = data?.questions.find((q) => q.id === questionId);
+  const currentQuestion = questionId ? questionsById.get(questionId) : undefined;
+  const viewportKey = viewportQuery(browserWorkspaceViewport()).toString();
+  const awaitingViewport = Boolean(data?.preview &&
+    viewportQuery(data.preview).toString() !== viewportKey &&
+    !(view === "question" && currentQuestion));
+  useEffect(() => {
+    if (awaitingViewport) void refresh(true);
+  }, [awaitingViewport, viewportKey, refresh]);
+  useEffect(() => {
+    if (view !== "question" || !currentQuestion || !data?.preview) return;
+    // A direct link paints the selected question before expanding its reading navigation.
+    const timer = window.setTimeout(() => void loadWorkspaceIndex(), 0);
+    return () => window.clearTimeout(timer);
+  }, [view, currentQuestion?.id, data?.preview?.kind, loadWorkspaceIndex]);
+  const favoriteInFlight = useRef(new Set<string>());
+  const [failedDetail, setFailedDetail] = useState<string>();
+  const [detailRetry, setDetailRetry] = useState(0);
+  const requiredDetail = view === "question" ? currentQuestion : view === "review" ? latestReview : undefined;
+  const requestedDetail = requiredDetail?.detailLoaded === false || requiredDetail?.detailStale ? requiredDetail.id : undefined;
+  useEffect(() => {
+    if (!requestedDetail) return;
+    let active = true;
+    setFailedDetail(undefined);
+    void loadQuestion(requestedDetail).then((loaded) => {
+      if (active && !loaded) setFailedDetail(requestedDetail);
+    });
+    return () => {
+      active = false;
+    };
+  }, [
+    requestedDetail, requiredDetail?.detailTarget?.revision ?? requiredDetail?.revision,
+    requiredDetail?.releaseVersion, requiredDetail?.duplicateKey,
+    requiredDetail?.detailTarget?.noteVersion ?? requiredDetail?.noteVersion,
+    requiredDetail?.detailTarget?.annotationsVersion ?? requiredDetail?.annotationsVersion,
+    detailRetry, loadQuestion,
+  ]);
   const currentReview =
     latestReview && reviewSnapshot
       ? latestReview.revision === reviewSnapshot.revision
@@ -1270,7 +1343,7 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
       : undefined;
   useEffect(() => {
     if (
-      !data || view !== "review" || !currentSession || !queueQuestion ||
+      !data || data.preview || view !== "review" || !currentSession || !queueQuestion ||
       reviewBusy
     ) return;
     const { queue, index, mode, eventId } = currentSession;
@@ -1278,13 +1351,11 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
     const existing = data.recentReviews.find(
       (result) => result.id === eventId && result.questionId === queueQuestion.id,
     );
+    if (latestReview?.detailLoaded === false && !existing) return;
     if (currentReview && !existing) return;
     if (existing?.questionRevision && existing.answer !== null) {
       clearCardPracticeDrafts(sessionId, queueQuestion.id, existing.questionRevision, existing.answer);
     }
-    const questionsById = new Map(
-      data.questions.map((question) => [question.id, question]),
-    );
     const next = queue.findIndex((item, position) => {
       if (position <= index) return false;
       const question = questionsById.get(item.id);
@@ -1292,7 +1363,7 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
         (mode === "cram" || question.studyVersion === item.studyVersion);
     });
     advanceReview(currentSession, next >= 0 ? next : queue.length, existing?.rating);
-  }, [data, view, currentSession, queueQuestion, currentReview, reviewBusy, sessionId]);
+  }, [data, view, currentSession, queueQuestion, currentReview, latestReview, reviewBusy, sessionId, questionsById]);
   if (!data)
     return (
       <div className="app-loading">
@@ -1355,7 +1426,7 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
     (origin.current.view === "library" && origin.current.quickView === "inbox");
   const readingList = readingIds.length
     ? readingIds
-        .map((id) => data.questions.find((q) => q.id === id))
+        .map((id) => questionsById.get(id))
         .filter((q): q is QuestionView => !!q)
     : view === "question" &&
         currentQuestion &&
@@ -1387,7 +1458,7 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
   const weakIds = new Set(
     currentSession?.results.filter((r) => r.rating <= 2).map((r) => r.questionId),
   );
-  const weakQuestions = Array.from(weakIds, (id) => data.questions.find((q) => q.id === id))
+  const weakQuestions = Array.from(weakIds, (id) => questionsById.get(id))
     .filter((q): q is QuestionView => !!q && isQuestionReviewable(q));
   const returnLabels: Partial<Record<View, string>> = {
     question: "返回原题",
@@ -1900,7 +1971,10 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
               <button onClick={() => void refresh(true)}>重试连接</button>
             </div>
           )}
-          {view === "today" && (
+          {awaitingViewport && (
+            <div className="view-loading" role="status" aria-label="正在读取资料"><Loader2 className="spin" size={20} /></div>
+          )}
+          {!awaitingViewport && view === "today" && (
             <Dashboard
               data={data}
               hidden={mobileSearchOpen}
@@ -1945,13 +2019,15 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
               }}
             />
           )}
-          {["library", "favorites", "inbox", "archived"].includes(
+          {!awaitingViewport && ["library", "favorites", "inbox", "archived"].includes(
             libraryView,
           ) &&
             (view === libraryView || view === "question") && (
               <div hidden={view === "question"}>
                 <Library
                   data={data}
+                  loadWorkspaceIndex={loadWorkspaceIndex}
+                  expandWorkspaceList={expandWorkspaceList}
                   folderId={
                     libraryView === "library" && !effectiveQuickView
                       ? (deckId ?? null)
@@ -2023,7 +2099,7 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
                 />
               </div>
             )}
-          {(view === "concepts" ||
+          {!awaitingViewport && (view === "concepts" ||
             (view === "question" && origin.current.view === "concepts")) && (
             <div hidden={view !== "concepts"}>
               <ConceptsView
@@ -2039,7 +2115,7 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
               />
             </div>
           )}
-          {view === "question" && currentQuestion && (
+          {view === "question" && currentQuestion && currentQuestion.detailLoaded !== false && (
             <QuestionReader
               key={currentQuestion.id}
               question={currentQuestion}
@@ -2114,7 +2190,7 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
               onOpenConcept={openConcept}
             />
           )}
-          {view === "question" && !currentQuestion && (
+          {!awaitingViewport && view === "question" && !currentQuestion && (
             <div className="empty-state">
               <BookOpen size={32} />
               <h3>题目已不可访问</h3>
@@ -2123,7 +2199,19 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
               </Button>
             </div>
           )}
-          {view === "review" && !reviewSessionActive && (
+          {requestedDetail && requiredDetail?.detailLoaded === false && (
+            <div className="empty-state" role="status">
+              {failedDetail === requestedDetail ? (
+                <>
+                  <h3>暂时无法读取题目</h3>
+                  <Button variant="outline" onClick={() => setDetailRetry((attempt) => attempt + 1)}>
+                    重试
+                  </Button>
+                </>
+              ) : <Loader2 size={24} className="spin" aria-label="正在读取题目" />}
+            </div>
+          )}
+          {!awaitingViewport && view === "review" && !reviewSessionActive && (
             <ReviewHub
               data={data}
               onStartReview={(targetDeck) => startReview(targetDeck)}
@@ -2135,7 +2223,7 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
               onImport={() => openImport(null)}
             />
           )}
-          {view === "review" &&
+          {!awaitingViewport && view === "review" &&
             currentSession &&
             (currentReview ? (
               <QuestionReader
@@ -2196,7 +2284,7 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
             ) : (
               <div className="view-loading"><Loader2 className="spin" size={20} /></div>
             ))}
-          {view === "catalog" && (
+          {!awaitingViewport && view === "catalog" && (
             <Catalog
               data={data}
               mutate={mutate}
@@ -2232,7 +2320,7 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
               }}
             />
           )}
-          {view === "history" && (
+          {!awaitingViewport && view === "history" && (
             <HistoryView data={data} onQuestion={openQuestion} />
           )}
         </div>

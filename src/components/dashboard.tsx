@@ -16,10 +16,11 @@ import {
 import type { QuestionView, Workspace } from "@/lib/types";
 import { buildFolderIndex, ROOT_FOLDER_LABEL } from "@/lib/folders";
 import {
-  buildReviewQueue,
+  hasQuestionAnswer,
   isQuestionMajorRevisionDue,
 } from "@/lib/review-queue";
 import { dateKey } from "@/lib/utils";
+import { dashboardOverview } from "@/lib/workspace-viewport";
 import { Button } from "./ui/button";
 import { NotebookSketch } from "./sketch";
 
@@ -93,15 +94,28 @@ export function Dashboard({
     y: number;
     locked: "h" | "v" | null;
   } | null>(null);
-  const { active, queue, remainingNew } = buildReviewQueue(data.questions, {
-    dailyNewLimit: data.settings.dailyNewLimit,
-    newLearnedToday: data.stats.newLearnedToday,
-  });
-  const unanswered = data.questions.filter(
-    (question) => !question.archived && !question.answer.trim(),
+  const overview =
+    data.preview?.kind === "today"
+      ? data.preview.dashboard
+      : dashboardOverview(data);
+  const byQuestion = new Map(
+    data.questions.map((question) => [question.id, question]),
   );
-  const missing = unanswered.filter((question) => question.isOwner).length;
-  const cards = queue.slice(0, 12);
+  const resolve = (ids: string[]) =>
+    ids
+      .map((id) => byQuestion.get(id))
+      .filter((question): question is QuestionView => question !== undefined);
+  const {
+    remainingNew,
+    missing,
+    activeCount,
+    masteredCount,
+    learningCount,
+    weakIds,
+    focusIds: fallbackFocusIds,
+  } = overview;
+  const unansweredByDeck = new Map(overview.unansweredByDeck);
+  const cards = resolve(overview.queueIds);
   const selectedIndex = cards.length ? index % cards.length : 0;
   const question = cards[selectedIndex];
 
@@ -143,45 +157,9 @@ export function Dashboard({
   );
   const decks = (activeDecks.length ? activeDecks : sortedDecks).slice(0, 8);
 
-  // Weak/lapsed questions (Priority 1) or favorite / owned unanswered fallback.
-  const weakList = active
-    .filter((q) => (q.fsrs?.lapses ?? 0) >= 1)
-    .sort(
-      (a, b) =>
-        (b.fsrs?.lapses ?? 0) - (a.fsrs?.lapses ?? 0) ||
-        (b.fsrs?.difficulty ?? 0) - (a.fsrs?.difficulty ?? 0),
-    )
-    .slice(0, 5);
-  const weakIds = weakList.map((q) => q.id);
-
-  const fallbackFocusList: QuestionView[] = [];
-  if (weakList.length === 0) {
-    const seenIds = new Set<string>();
-    for (const q of data.questions) {
-      if (q.archived || !q.favorite || seenIds.has(q.id)) continue;
-      seenIds.add(q.id);
-      fallbackFocusList.push(q);
-      if (fallbackFocusList.length >= 4) break;
-    }
-    if (fallbackFocusList.length < 4) {
-      for (const q of unanswered) {
-        if (!q.isOwner || seenIds.has(q.id)) continue;
-        seenIds.add(q.id);
-        fallbackFocusList.push(q);
-        if (fallbackFocusList.length >= 4) break;
-      }
-    }
-  }
-  const fallbackFocusIds = fallbackFocusList.map((q) => q.id);
-
-  // Mastery breakdown across all active studyable questions.
-  const masteredCount = active.filter(
-    (q) => q.fsrs && q.fsrs.reps >= 2 && q.fsrs.stability >= 14,
-  ).length;
-  const learningCount = active.filter(
-    (q) => q.fsrs && !(q.fsrs.reps >= 2 && q.fsrs.stability >= 14),
-  ).length;
-  const unseenCount = active.length - masteredCount - learningCount;
+  const weakList = resolve(weakIds);
+  const fallbackFocusList = resolve(fallbackFocusIds);
+  const unseenCount = activeCount - masteredCount - learningCount;
 
   const pendingUpdates = data.decks.filter(
     (deck) => !deck.isOwner && Boolean(deck.pendingUpdate),
@@ -216,7 +194,12 @@ export function Dashboard({
             <Sprout size={27} strokeWidth={1.4} />
           </h1>
         </div>
-        <Button variant="outline" className="dashboard-search" onClick={onSearch} aria-haspopup="dialog">
+        <Button
+          variant="outline"
+          className="dashboard-search"
+          onClick={onSearch}
+          aria-haspopup="dialog"
+        >
           <Search size={16} /> 全局搜索 <kbd aria-hidden="true">Ctrl K</kbd>
         </Button>
       </div>
@@ -377,7 +360,9 @@ export function Dashboard({
                     <span className="card-number">
                       Q{String(selectedIndex + 1).padStart(2, "0")}
                     </span>
-                    <span title={question.folderPath}>{question.folderPath}</span>
+                    <span title={question.folderPath}>
+                      {question.folderPath}
+                    </span>
                     <span className="focus-card-state">
                       {isQuestionMajorRevisionDue(question)
                         ? "答案已更新"
@@ -434,7 +419,11 @@ export function Dashboard({
                     </p>
                     <div className="empty-focus-actions">
                       <Button onClick={missing ? onInbox : onLibrary}>
-                        {missing ? <PenLine size={15} /> : <BookOpen size={15} />}{" "}
+                        {missing ? (
+                          <PenLine size={15} />
+                        ) : (
+                          <BookOpen size={15} />
+                        )}{" "}
                         {missing
                           ? "去补答案"
                           : data.stats.total
@@ -528,9 +517,11 @@ export function Dashboard({
                                   const scope = folderIndex.subtreeDeckIds(
                                     deck.id,
                                   );
-                                  const missingInFolder = unanswered.filter(
-                                    (q) => scope.has(q.deckId),
-                                  ).length;
+                                  const missingInFolder = [...scope].reduce(
+                                    (total, id) =>
+                                      total + (unansweredByDeck.get(id) ?? 0),
+                                    0,
+                                  );
                                   return missingInFolder > 0
                                     ? `${missingInFolder} 道待补答案`
                                     : "已学完";
@@ -541,10 +532,7 @@ export function Dashboard({
                 ))}
               </div>
             ) : (
-              <button
-                className="empty-deck-link"
-                onClick={onLibrary}
-              >
+              <button className="empty-deck-link" onClick={onLibrary}>
                 <Folder size={18} /> 打开{ROOT_FOLDER_LABEL}
               </button>
             )}
@@ -619,7 +607,7 @@ export function Dashboard({
               </div>
               <div className="focus-list-card">
                 {fallbackFocusList.map((item) => {
-                  const hasAnswer = Boolean(item.answer.trim());
+                  const hasAnswer = hasQuestionAnswer(item);
                   return (
                     <div key={item.id} className="focus-list-row">
                       <button
@@ -708,14 +696,14 @@ export function Dashboard({
                 </strong>
               </div>
             </div>
-            {active.length > 0 && (
+            {activeCount > 0 && (
               <div className="mastery-bar-wrap" aria-label="总体掌握进度">
                 <div className="mastery-bar-track">
                   {masteredCount > 0 && (
                     <span
                       className="seg-mastered"
                       style={{
-                        width: `${(masteredCount / active.length) * 100}%`,
+                        width: `${(masteredCount / activeCount) * 100}%`,
                       }}
                     />
                   )}
@@ -723,7 +711,7 @@ export function Dashboard({
                     <span
                       className="seg-learning"
                       style={{
-                        width: `${(learningCount / active.length) * 100}%`,
+                        width: `${(learningCount / activeCount) * 100}%`,
                       }}
                     />
                   )}
@@ -731,7 +719,7 @@ export function Dashboard({
                     <span
                       className="seg-new"
                       style={{
-                        width: `${(unseenCount / active.length) * 100}%`,
+                        width: `${(unseenCount / activeCount) * 100}%`,
                       }}
                     />
                   )}

@@ -141,6 +141,34 @@
       "when": 1795929260000,
       "tag": "0019_security_perf_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1796015660000,
+      "tag": "0020_workspace_read_models",
+      "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1796015720000,
+      "tag": "0021_review_day_counts",
+      "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1796015780000,
+      "tag": "0022_review_time_zones",
+      "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1796015840000,
+      "tag": "0023_workspace_favorite_changes",
+      "breakpoints": true
     }
   ]
 }

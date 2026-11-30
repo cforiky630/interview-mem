@@ -67,12 +67,16 @@ import {
 } from "@/lib/folders";
 import {
   buildReviewQueue,
+  hasQuestionAnswer,
   isInQuestionScope,
   isQuestionDue,
   isQuestionMajorRevisionDue,
 } from "@/lib/review-queue";
 import { relativeDue } from "@/lib/utils";
 import { ActionMenu } from "./ui/action-menu";
+import { matchesQuestionSearch } from "@/lib/workspace-search";
+import { libraryBrowseQuestions, libraryTags, WORKSPACE_PAGE_SIZE } from "@/lib/workspace-viewport";
+import { useWorkspaceMatches } from "./use-workspace-matches";
 import { Button } from "./ui/button";
 import { FolderBreadcrumbs, type FolderBreadcrumbItem } from "./folder-breadcrumbs";
 import {
@@ -103,6 +107,8 @@ export type LibraryProps = {
   recentVersion?: number;
   selectionResetToken?: number;
   mutate: WorkspaceMutate;
+  loadWorkspaceIndex: () => Promise<Workspace | null>;
+  expandWorkspaceList: () => Promise<Workspace | null>;
   onSelectFolder: (folderId: string | null, subGroupId?: string | null) => void;
   onSelectSubGroup: (subGroupId: string | null) => void;
   onSelectQuickView: (quick: LibraryQuickView | null) => void;
@@ -151,6 +157,8 @@ export function Library({
   recentVersion = 0,
   selectionResetToken = 0,
   mutate,
+  loadWorkspaceIndex,
+  expandWorkspaceList,
   onSelectFolder,
   onSelectSubGroup,
   onSelectQuickView,
@@ -181,13 +189,25 @@ export function Library({
   const isSubscriptionView = Boolean(activeDeck && !activeDeck.isOwner);
   const currentOwnedFolderId =
     activeDeck && activeDeck.isOwner ? activeDeck.id : null;
+  const preview = data.preview?.kind === "library" ? data.preview : undefined;
 
   // Search & sorting state.
   const [search, setSearch] = useState("");
   const deferredSearch = useDeferredValue(search.trim().toLowerCase());
+  const remoteMatches = useWorkspaceMatches(data.user.id, deferredSearch, "library", data.compact);
   const [searchGlobal, setSearchGlobal] = useState(false);
   const [activeTag, setActiveTag] = useState<string | null>(null);
   const [sortBy, setSortBy] = useState<ItemSortKey>("name");
+  const [listLimit, setListLimit] = useState(WORKSPACE_PAGE_SIZE);
+  const loadingMore = useRef(false);
+  const listEnd = useRef<HTMLButtonElement>(null);
+  const awaitingIndex = Boolean(preview && (deferredSearch || activeTag || sortBy !== "name"));
+  useEffect(() => {
+    if (awaitingIndex) void loadWorkspaceIndex();
+  }, [awaitingIndex, loadWorkspaceIndex]);
+  useEffect(() => {
+    setListLimit(WORKSPACE_PAGE_SIZE);
+  }, [folderId, subGroupId, quickView, deferredSearch, activeTag, sortBy, searchGlobal]);
 
   // Reset folder-scoped toggles when changing location.
   useEffect(() => {
@@ -271,14 +291,14 @@ export function Library({
     const activeQs = data.questions.filter((q) => !q.archived);
     const activeMap = new Set(activeQs.map((q) => q.id));
     return {
-      all: activeQs.length,
-      recent: recentIds.filter((id) => activeMap.has(id)).length,
-      favorites: activeQs.filter((q) => q.favorite).length,
-      inbox: activeQs.filter((q) => q.isOwner && q.needsEditing).length,
-      duplicates: duplicateClusters.length,
-      archived: data.questions.filter((q) => q.archived).length,
+      all: preview?.library.all ?? activeQs.length,
+      recent: preview ? recentIds.length : recentIds.filter((id) => activeMap.has(id)).length,
+      favorites: preview?.library.favorites ?? activeQs.filter((q) => q.favorite).length,
+      inbox: preview?.library.inbox ?? activeQs.filter((q) => q.isOwner && q.needsEditing).length,
+      duplicates: preview?.library.duplicates ?? duplicateClusters.length,
+      archived: preview?.library.archived ?? data.questions.filter((q) => q.archived).length,
     };
-  }, [data.questions, recentIds, duplicateClusters.length]);
+  }, [data.questions, recentIds, duplicateClusters.length, preview]);
 
   const questionScope = useMemo(
     () => folderQuestionScope(index, activeDeck?.id ?? null, subGroupId),
@@ -287,19 +307,21 @@ export function Library({
 
   // Subtree review & cram counts for current folder.
   const folderPracticeStats = useMemo(() => {
-    if (quickView) return { sessionReady: 0, cramItems: [] as QuestionView[] };
+    if (quickView) return { sessionReady: 0, cramCount: 0, cramItems: [] as QuestionView[] };
+    if (preview) return { sessionReady: preview.library.sessionReady, cramCount: preview.library.cramCount, cramItems: [] as QuestionView[] };
     const { queue, active } = buildReviewQueue(data.questions, {
       dailyNewLimit: data.settings.dailyNewLimit,
       newLearnedToday: data.stats.newLearnedToday,
       ...questionScope,
     });
-    return { sessionReady: queue.length, cramItems: active };
+    return { sessionReady: queue.length, cramCount: active.length, cramItems: active };
   }, [
     quickView,
     data.questions,
     data.settings.dailyNewLimit,
     data.stats.newLearnedToday,
     questionScope,
+    preview,
   ]);
 
   // Current level child folders & placed subscriptions (when browsing owned folder or root).
@@ -332,8 +354,8 @@ export function Library({
       if (list) list.push(g);
       else children.set(pid, [g]);
     }
-    const directCounts = new Map<string, number>();
-    for (const q of data.questions) {
+    const directCounts = new Map<string, number>(preview?.library.groupDirectCounts);
+    if (!preview) for (const q of data.questions) {
       if (q.archived || q.deckId !== activeDeck.id || !q.groupId) continue;
       if (byId.has(q.groupId)) {
         directCounts.set(q.groupId, (directCounts.get(q.groupId) ?? 0) + 1);
@@ -366,7 +388,7 @@ export function Library({
       cur = node.parentId && byId.has(node.parentId) ? node.parentId : null;
     }
     return { byId, children, breadcrumbs, counts };
-  }, [isSubscriptionView, activeDeck, subGroupId, data.questions]);
+  }, [isSubscriptionView, activeDeck, subGroupId, data.questions, preview]);
 
   const currentSubChildGroups = useMemo(() => {
     if (!isSubscriptionView) return [];
@@ -424,27 +446,16 @@ export function Library({
     }
 
     // Collect top tags from current scope before tag filter.
-    const tagCounts = new Map<string, number>();
-    for (const q of pool) {
-      for (const t of q.tags) {
-        tagCounts.set(t, (tagCounts.get(t) ?? 0) + 1);
-      }
-    }
-    const tags = Array.from(tagCounts.entries())
-      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], "zh-CN"))
-      .slice(0, 12)
-      .map(([t]) => t);
+    const tags = preview?.library.tags ?? libraryTags(pool);
 
     let filtered = pool;
     if (activeTag) {
       filtered = filtered.filter((q) => q.tags.includes(activeTag));
     }
     if (terms.length) {
-      filtered = filtered.filter((q) => {
-        const hay =
-          `${q.title}\n${q.tags.join(" ")}\n${q.folderPath}\n${q.answer.slice(0, 1200)}\n${q.note.slice(0, 400)}`.toLowerCase();
-        return terms.every((term) => hay.includes(term));
-      });
+      filtered = filtered.filter((q) => remoteMatches
+        ? remoteMatches.has(q.id)
+        : matchesQuestionSearch(q, terms, "library"));
     }
 
     const sorted =
@@ -462,6 +473,7 @@ export function Library({
     quickView,
     recentIds,
     deferredSearch,
+    remoteMatches,
     activeTag,
     searchGlobal,
     questionScope,
@@ -471,12 +483,57 @@ export function Library({
     subGroupTree.byId,
     currentOwnedFolderId,
     sortBy,
+    preview,
   ]);
 
   const orderedQuestionIds = useMemo(
     () => visibleQuestions.map((q) => q.id),
     [visibleQuestions],
   );
+  const hasMore = !awaitingIndex && (preview?.library.total ?? visibleQuestions.length) > listLimit;
+  const showMore = useCallback(async () => {
+    if (loadingMore.current) return;
+    loadingMore.current = true;
+    try {
+      if (!preview || await expandWorkspaceList()) setListLimit((current) => current + WORKSPACE_PAGE_SIZE);
+    } finally {
+      loadingMore.current = false;
+    }
+  }, [preview, expandWorkspaceList]);
+  useEffect(() => {
+    const button = listEnd.current;
+    if (!hasMore || !button || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry.isIntersecting) void showMore();
+    }, { rootMargin: "160px" });
+    observer.observe(button);
+    return () => observer.disconnect();
+  }, [hasMore, listLimit, showMore]);
+
+  async function openListQuestion(question: QuestionView) {
+    if (!preview || preview.library.total <= orderedQuestionIds.length) {
+      onOpenQuestion(question, orderedQuestionIds);
+      return;
+    }
+    const workspace = await loadWorkspaceIndex();
+    if (!workspace) return;
+    const ordered = sortQuestionsList(libraryBrowseQuestions(workspace, preview), "name");
+    onOpenQuestion(question, ordered.map((item) => item.id));
+  }
+
+  async function startFolderCram() {
+    const label = subGroupTree.breadcrumbs.at(-1)?.title ?? activeDeck?.title ?? ROOT_FOLDER_LABEL;
+    if (!preview) {
+      onCram(folderPracticeStats.cramItems, label);
+      return;
+    }
+    const workspace = await loadWorkspaceIndex();
+    if (!workspace) return;
+    const { active } = buildReviewQueue(workspace.questions, {
+      dailyNewLimit: workspace.settings.dailyNewLimit, newLearnedToday: workspace.stats.newLearnedToday, ...questionScope,
+    });
+    onCram(active, label);
+  }
 
   // Drag-and-drop move execution (with seamless conflict fallback into FolderMoveDialog!).
   const handleDropMove = useCallback(
@@ -923,19 +980,14 @@ export function Library({
                   {folderPracticeStats.sessionReady})
                 </Button>
               )}
-              {folderPracticeStats.cramItems.length > 0 && (
+              {folderPracticeStats.cramCount > 0 && (
                 <Button
                   size="sm"
                   variant="outline"
-                  onClick={() =>
-                    onCram(
-                      folderPracticeStats.cramItems,
-                      subGroupTree.breadcrumbs.at(-1)?.title ?? activeDeck?.title ?? ROOT_FOLDER_LABEL,
-                    )
-                  }
+                  onClick={() => void startFolderCram()}
                 >
                   <Flame size={14} /> 突击 (
-                  {folderPracticeStats.cramItems.length})
+                  {folderPracticeStats.cramCount})
                 </Button>
               )}
 
@@ -1162,9 +1214,9 @@ export function Library({
                   <Button
                     size="sm"
                     variant={selectMode ? "secondary" : "ghost"}
-                    onClick={() => {
+                    onClick={async () => {
                       if (selectMode) clearSelection();
-                      else setSelectMode(true);
+                      else if (!preview || await loadWorkspaceIndex()) setSelectMode(true);
                     }}
                   >
                     <CheckSquare size={14} /> {selectMode ? "完成多选" : "多选"}
@@ -1591,11 +1643,13 @@ export function Library({
 
             {/* Question / Material items list */}
             <section className="library-items-section" aria-label="资料列表">
-              {visibleQuestions.length > 0 ? (
+              {awaitingIndex ? (
+                <div className="view-loading" role="status">正在读取资料…</div>
+              ) : visibleQuestions.length > 0 ? (
                 <div className="library-item-list">
-                  {visibleQuestions.map((q) => {
+                  {visibleQuestions.slice(0, listLimit).map((q) => {
                     const checked = selectedQuestionIds.has(q.id);
-                    const due = Boolean(q.answer.trim()) && isQuestionDue(q);
+                    const due = hasQuestionAnswer(q) && isQuestionDue(q);
                     const majorDue = isQuestionMajorRevisionDue(q);
                     const showPath = Boolean(quickView || isSearching);
                     const displayPath = showPath ? renderPathLabel(q) : "";
@@ -1642,7 +1696,7 @@ export function Library({
                             if (selectMode && q.isOwner) {
                               toggleQuestionSelect(q.id);
                             } else {
-                              onOpenQuestion(q, orderedQuestionIds);
+                              void openListQuestion(q);
                             }
                           }}
                         >
@@ -1682,7 +1736,7 @@ export function Library({
                             <span className="muted">
                               {q.fsrs?.due
                                 ? relativeDue(String(q.fsrs.due))
-                                : q.answer.trim()
+                                : hasQuestionAnswer(q)
                                   ? "新题"
                                   : "尚未作答"}
                             </span>
@@ -1701,7 +1755,7 @@ export function Library({
                                 fill={q.favorite ? "currentColor" : "none"}
                               />
                             </button>
-                            {q.answer.trim() ? (
+                            {hasQuestionAnswer(q) ? (
                               <button
                                 type="button"
                                 className="icon-button"
@@ -1777,6 +1831,11 @@ export function Library({
                       </div>
                     );
                   })}
+                  {hasMore && (
+                    <Button ref={listEnd} variant="ghost" onClick={() => void showMore()}>
+                      加载更多
+                    </Button>
+                  )}
                 </div>
               ) : (
                 // Empty state only if there are no child folders/subs either (or during search / quick view)

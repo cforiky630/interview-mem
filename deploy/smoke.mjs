@@ -47,8 +47,9 @@ const cookie = signIn.headers
   .map((value) => value.split(";")[0])
   .join("; ");
 assert.ok(cookie, "Sign-in did not return a session.");
+const sessionHeaders = { Cookie: cookie, "X-Workspace-User": user.id };
 const workspace = await request("/api/workspace", {
-  headers: { Cookie: cookie, "X-Workspace-User": user.id },
+  headers: sessionHeaders,
 });
 assert.equal(
   workspace.status,
@@ -56,6 +57,65 @@ assert.equal(
   "The authenticated workspace is unavailable.",
 );
 assert.equal((await workspace.json()).user?.id, user.id);
+
+const bootstrap = await request("/api/workspace/bootstrap?view=today", {
+  headers: sessionHeaders,
+});
+assert.equal(bootstrap.status, 200, "Workspace bootstrap is unavailable.");
+const initial = await bootstrap.json();
+assert.equal(initial.workspace?.user.id, user.id);
+assert.equal(initial.workspace?.preview?.kind, "today");
+assert.ok(
+  initial.cursor,
+  "Workspace bootstrap did not return its change cursor.",
+);
+
+function writeQuestion(payload) {
+  return request("/api/questions", {
+    method: "POST",
+    headers: {
+      ...sessionHeaders,
+      Origin: origin,
+      "Content-Type": "application/json",
+      "X-Workspace-Sync": "2",
+    },
+    body: JSON.stringify(payload),
+  });
+}
+const answer = "Workspace smoke-test Markdown.";
+const creation = await writeQuestion({
+  action: "create",
+  deckId: null,
+  title: "Workspace smoke test",
+  answer,
+});
+assert.equal(creation.status, 200, "Question creation failed.");
+const { id } = await creation.json();
+assert.ok(id, "Question creation did not return an ID.");
+const favorite = await writeQuestion({
+  action: "favorite",
+  id,
+  favorite: true,
+});
+assert.equal(favorite.status, 200, "The first favorite write failed.");
+assert.equal((await favorite.json()).favorite, true);
+
+const changes = await request("/api/workspace/changes", {
+  headers: { ...sessionHeaders, "X-Workspace-Cursor": initial.cursor },
+});
+assert.equal(changes.status, 200, "Workspace changes are unavailable.");
+const delta = await changes.json();
+assert.ok(
+  delta.questions?.some(
+    (question) => question.id === id && question.answer === "",
+  ),
+);
+assert.ok(delta.cards?.some((card) => card.id === id && card.favorite));
+const detail = await request("/api/questions?id=" + encodeURIComponent(id), {
+  headers: sessionHeaders,
+});
+assert.equal(detail.status, 200, "Question detail is unavailable.");
+assert.equal((await detail.json()).answer, answer);
 console.log(
-  "Readiness, registration, sign-in, and authenticated workspace passed.",
+  "Readiness, registration, sign-in, legacy workspace, bootstrap, question writes, change cursor and question detail passed.",
 );

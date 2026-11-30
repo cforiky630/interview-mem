@@ -22,6 +22,7 @@ export type ReleaseQuestionSnapshot = {
   position?: number;
   title: string;
   answer: string;
+  answerDigest?: string;
   tags: string[];
   revision: number;
   majorRevision: number;
@@ -194,7 +195,9 @@ function questionDiffers(
     a.revision !== b.revision ||
     a.majorRevision !== b.majorRevision ||
     a.title !== b.title ||
-    a.answer !== b.answer ||
+    (a.answerDigest && b.answerDigest
+      ? a.answerDigest !== b.answerDigest
+      : a.answer !== b.answer) ||
     folderPathA !== folderPathB ||
     !tagsEqual(a.tags, b.tags)
   );

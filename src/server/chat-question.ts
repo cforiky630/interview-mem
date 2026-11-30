@@ -1,4 +1,3 @@
-import { z } from "zod";
 import { and, desc, eq } from "drizzle-orm";
 import { getDb } from "@/db";
 import {
@@ -22,6 +21,7 @@ import {
   type ProviderToolCall,
 } from "@/server/ai";
 import { AppError } from "@/server/errors";
+import { questionIdSchema } from "@/server/resource-ids";
 import { MAX_REVIEW_ANSWER_LENGTH } from "@/lib/review-queue";
 import type { ChatEdit } from "@/lib/types";
 import { isFullAnswerQuote } from "@/lib/ai-quote";
@@ -104,7 +104,7 @@ export async function handleQuestionChat(
   user: { id: string },
   data: ChatBody,
 ) {
-  const questionId = z.string().uuid().parse(data.questionId);
+  const questionId = questionIdSchema.parse(data.questionId);
   const question = await accessibleQuestion(user.id, questionId);
   if (
     !data.conversationId &&

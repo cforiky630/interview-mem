@@ -3,6 +3,7 @@ import {
   text,
   integer,
   boolean,
+  date,
   timestamp,
   jsonb,
   primaryKey,
@@ -172,6 +173,12 @@ export const questions = pgTable(
     parentId: text("parent_id"),
     title: text("title").notNull(),
     answer: text("answer").notNull(),
+    hasAnswer: boolean("has_answer")
+      .generatedAlwaysAs(sql`shiyi_trim(answer) <> ''`)
+      .notNull(),
+    answerDigest: text("answer_digest")
+      .generatedAlwaysAs(sql`shiyi_answer_digest(answer)`)
+      .notNull(),
     tags: jsonb("tags").$type<string[]>().notNull().default([]),
     sourceText: text("source_text").notNull().default(""),
     importId: text("import_id").references(() => imports.id),
@@ -207,6 +214,11 @@ export const questions = pgTable(
       .where(sql`${t.deletedAt} is null and ${t.purgedAt} is null`),
   ],
 );
+// JSON keeps a leading BOM intact through PGlite's text decoder.
+export const questionMarkdownFields = {
+  answer: sql<string>`to_json(${questions.answer})`,
+  sourceText: sql<string>`to_json(${questions.sourceText})`,
+};
 export type PublishedDeckGroup = {
   id: string;
   parentId?: string | null;
@@ -233,6 +245,11 @@ export type PublishedQuestion = {
   updatedAt: string;
   validation?: ContentValidationView | null;
 };
+export type PublishedQuestionSummary = PublishedQuestion & {
+  hasAnswer: boolean;
+  answerDigest: string;
+  frontmatter: string | null;
+};
 export const releases = pgTable(
   "deck_releases",
   {
@@ -245,6 +262,10 @@ export const releases = pgTable(
     summary: text("summary").notNull().default(""),
     groups: jsonb("groups").$type<PublishedDeckGroup[]>().notNull().default([]),
     questions: jsonb("questions").$type<PublishedQuestion[]>().notNull(),
+    questionSummaries: jsonb("question_summaries")
+      .$type<PublishedQuestionSummary[]>()
+      .notNull()
+      .default([]),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -255,6 +276,40 @@ export const releases = pgTable(
       "gin",
       sql`${t.questions} jsonb_path_ops`,
     ),
+    index("release_question_summaries_gin_idx").using(
+      "gin",
+      sql`${t.questionSummaries} jsonb_path_ops`,
+    ),
+  ],
+);
+export const releaseSnapshotFields = {
+  deckId: releases.deckId,
+  version: releases.version,
+  title: releases.title,
+  description: releases.description,
+  summary: releases.summary,
+  groups: releases.groups,
+  questions: releases.questions,
+  createdAt: releases.createdAt,
+};
+export const releaseSummaryFields = {
+  ...releaseSnapshotFields,
+  questions: releases.questionSummaries,
+};
+export const publicationQuestionIds = pgTable(
+  "publication_question_ids",
+  {
+    deckId: text("deck_id")
+      .notNull()
+      .references(() => decks.id),
+    ownerId: text("owner_id").notNull(),
+    sourceId: text("source_id").notNull(),
+    questionId: text("question_id").notNull(),
+    version: integer("version").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.deckId, t.sourceId] }),
+    index("publication_source_owner_idx").on(t.ownerId, t.sourceId),
   ],
 );
 export const subscriptions = pgTable(
@@ -362,6 +417,15 @@ export const reviewEvents = pgTable(
     index("review_user_question_idx").on(t.userId, t.questionId),
   ],
 );
+export const reviewDayCounts = pgTable(
+  "review_day_counts",
+  {
+    userId: text("user_id").notNull(),
+    localDay: date("local_day").notNull(),
+    eventCount: integer("event_count").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.localDay] })],
+);
 export const imports = pgTable(
   "imports",
   {
@@ -444,7 +508,9 @@ export const messages = pgTable(
       .notNull()
       .defaultNow(),
   },
-  (t) => [index("chat_message_conv_time_idx").on(t.conversationId, t.createdAt)],
+  (t) => [
+    index("chat_message_conv_time_idx").on(t.conversationId, t.createdAt),
+  ],
 );
 export const conceptFolders = pgTable(
   "concept_folders",
@@ -453,9 +519,12 @@ export const conceptFolders = pgTable(
     userId: text("user_id")
       .notNull()
       .references(() => user.id, { onDelete: "cascade" }),
-    parentId: text("parent_id").references((): AnyPgColumn => conceptFolders.id, {
-      onDelete: "set null",
-    }),
+    parentId: text("parent_id").references(
+      (): AnyPgColumn => conceptFolders.id,
+      {
+        onDelete: "set null",
+      },
+    ),
     title: text("title").notNull(),
     color: text("color").notNull().default("sage"),
     ...dates(),

@@ -57,3 +57,7 @@ export function contentHash(title: string, answer: string) {
     )
     .digest("hex");
 }
+
+export function compactContentHash(hash: string) {
+  return /^[a-f0-9]{64}$/.test(hash) ? Buffer.from(hash, "hex").toString("base64url") : hash;
+}

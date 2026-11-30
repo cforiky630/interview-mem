@@ -4,7 +4,15 @@ import { toast } from "sonner";
 import { api, RequestError, type WorkspaceMutate } from "@/lib/client";
 import { recomputeConceptFolderState } from "@/lib/concepts";
 import { ROOT_FOLDER_LABEL, buildFolderIndex } from "@/lib/folders";
-import { isQuestionDue } from "@/lib/review-queue";
+import { hasQuestionAnswer, isQuestionDue } from "@/lib/review-queue";
+import { extractSubscribeParam, parseRouteFromSearch } from "@/lib/navigation";
+import {
+  viewportFromRoute,
+  viewportQuery,
+  WORKSPACE_MAX_WINDOW,
+  WORKSPACE_PAGE_SIZE,
+  type WorkspaceViewport,
+} from "@/lib/workspace-viewport";
 import { dateKey } from "@/lib/utils";
 import type {
   ConceptFolderView,
@@ -12,9 +20,11 @@ import type {
   DeckView,
   FolderPlacement,
   QuestionAnnotation,
+  QuestionDetailVersions,
   QuestionView,
   StoredCard,
   Workspace,
+  WorkspaceSyncResponse,
 } from "@/lib/types";
 
 const FOCUS_STALE_MS = 25_000;
@@ -47,7 +57,7 @@ function recomputeDeckCounts(
   for (const q of questions) {
     if (q.archived) continue;
     total += 1;
-    const answered = !!q.answer.trim();
+    const answered = hasQuestionAnswer(q);
     if (answered) {
       if (isQuestionDue(q, now)) due += 1;
       else if (!q.fsrs) newCount += 1;
@@ -71,7 +81,7 @@ function recomputeDeckCounts(
         if (!list) continue;
         for (const q of list) {
           count += 1;
-          if (!q.answer.trim()) continue;
+          if (!hasQuestionAnswer(q)) continue;
           if (isQuestionDue(q, now)) folderDue += 1;
           else if (!q.fsrs) folderNew += 1;
         }
@@ -85,10 +95,10 @@ function recomputeDeckCounts(
       };
     }
     const active = grouped.get(deck.id) ?? [];
-    const eligible = active.filter((q) => q.answer.trim());
+    const eligible = active.filter(hasQuestionAnswer);
     return {
       ...deck,
-      directCount: active.length,
+      directCount: active.filter((question) => !question.groupId).length,
       count: active.length,
       due: eligible.filter((q) => isQuestionDue(q, now)).length,
       newCount: eligible.filter((q) => !q.fsrs).length,
@@ -262,7 +272,8 @@ export function applyLocalWorkspacePatch(
   const action = body.action;
 
   if (url === "/api/reviews") {
-    const questionId = typeof body.questionId === "string" ? body.questionId : "";
+    const questionId =
+      typeof body.questionId === "string" ? body.questionId : "";
     const card = result.card as StoredCard | undefined;
     const studyVersion = result.studyVersion;
     const reviewedRevision = result.reviewedRevision;
@@ -315,10 +326,12 @@ export function applyLocalWorkspacePatch(
     const alreadyReviewedToday =
       Boolean(
         prevQ?.fsrs?.last_review &&
-          dateKey(String(prevQ.fsrs.last_review), timeZone) === today,
+        dateKey(String(prevQ.fsrs.last_review), timeZone) === today,
       ) ||
       prev.recentReviews.some(
-        (r) => r.questionId === questionId && dateKey(r.createdAt, timeZone) === today,
+        (r) =>
+          r.questionId === questionId &&
+          dateKey(r.createdAt, timeZone) === today,
       );
     const existingDay = prev.activity.find((a) => a.date === today);
     const nextActivity = existingDay
@@ -363,7 +376,8 @@ export function applyLocalWorkspacePatch(
         total,
         due,
         new: newCount,
-        reviewedToday: prev.stats.reviewedToday + (alreadyReviewedToday ? 0 : 1),
+        reviewedToday:
+          prev.stats.reviewedToday + (alreadyReviewedToday ? 0 : 1),
         newLearnedToday:
           prev.stats.newLearnedToday + (result.isFirstLearn === true ? 1 : 0),
         totalReviews: prev.stats.totalReviews + 1,
@@ -566,11 +580,7 @@ export function applyLocalWorkspacePatch(
   }
 
   if (url === "/api/decks") {
-    if (
-      action === "create" &&
-      result.deck &&
-      typeof result.deck === "object"
-    ) {
+    if (action === "create" && result.deck && typeof result.deck === "object") {
       const raw = result.deck as Record<string, unknown>;
       if (typeof raw.id === "string" && typeof raw.title === "string") {
         const nowIso = new Date().toISOString();
@@ -599,8 +609,7 @@ export function applyLocalWorkspacePatch(
           count: 0,
           due: 0,
           newCount: 0,
-          updatedAt:
-            typeof raw.updatedAt === "string" ? raw.updatedAt : nowIso,
+          updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : nowIso,
           releaseSummary: "",
           sourceDeleted: false,
         };
@@ -857,8 +866,7 @@ export function applyLocalWorkspacePatch(
     }
     if (action === "move") {
       if (result.updated === 0) return prev;
-      const targetDeckId =
-        typeof body.deckId === "string" ? body.deckId : null;
+      const targetDeckId = typeof body.deckId === "string" ? body.deckId : null;
       const updatedAt =
         typeof result.updatedAt === "string"
           ? result.updatedAt
@@ -901,10 +909,12 @@ export function applyLocalWorkspacePatch(
       };
     }
     if (action === "favorite" && typeof body.favorite === "boolean") {
+      const favorite =
+        typeof result.favorite === "boolean" ? result.favorite : body.favorite;
       return {
         ...prev,
         questions: prev.questions.map((q) =>
-          q.id === id ? { ...q, favorite: body.favorite as boolean } : q,
+          q.id === id && q.favorite !== favorite ? { ...q, favorite } : q,
         ),
       };
     }
@@ -921,6 +931,9 @@ export function applyLocalWorkspacePatch(
             ? {
                 ...q,
                 note: body.note as string,
+                ...(prev.compact
+                  ? { noteLength: (body.note as string).trim().length }
+                  : {}),
                 noteVersion: result.version as number,
               }
             : q,
@@ -940,6 +953,13 @@ export function applyLocalWorkspacePatch(
           ? {
               ...q,
               annotations: result.annotations as QuestionAnnotation[],
+              ...(prev.compact
+                ? {
+                    annotationCount: (
+                      result.annotations as QuestionAnnotation[]
+                    ).length,
+                  }
+                : {}),
               annotationsVersion: result.version as number,
             }
           : q,
@@ -986,7 +1006,8 @@ export function applyLocalWorkspacePatch(
     if (
       action === "edit" &&
       typeof body.title === "string" &&
-      typeof body.answer === "string" &&
+      (typeof body.answer === "string" ||
+        typeof result.hasAnswer === "boolean") &&
       typeof result.revision === "number"
     ) {
       const nextQuestions = prev.questions.map((q) =>
@@ -994,16 +1015,35 @@ export function applyLocalWorkspacePatch(
           ? {
               ...q,
               title: body.title as string,
-              answer: body.answer as string,
+              answer: typeof body.answer === "string" ? body.answer : q.answer,
               tags: Array.isArray(result.tags)
                 ? (result.tags as string[])
                 : q.tags,
+              ...(Object.hasOwn(result, "validation")
+                ? {
+                    validation: result.validation as QuestionView["validation"],
+                  }
+                : {}),
               revision: result.revision as number,
               majorRevision:
                 typeof result.majorRevision === "number"
                   ? result.majorRevision
                   : q.majorRevision,
-              needsEditing: !(body.answer as string).trim(),
+              needsEditing: !(typeof result.hasAnswer === "boolean"
+                ? result.hasAnswer
+                : (body.answer as string).trim()),
+              ...(prev.compact
+                ? {
+                    hasAnswer:
+                      typeof result.hasAnswer === "boolean"
+                        ? result.hasAnswer
+                        : Boolean((body.answer as string).trim()),
+                    duplicateKey:
+                      typeof result.duplicateKey === "string"
+                        ? result.duplicateKey
+                        : q.duplicateKey,
+                  }
+                : {}),
               updatedAt:
                 typeof result.updatedAt === "string"
                   ? result.updatedAt
@@ -1086,7 +1126,244 @@ export function applyLocalWorkspacePatch(
   return null;
 }
 
-export function useWorkspaceSync(sessionId: string) {
+export type WorkspaceBootstrap = Extract<
+  WorkspaceSyncResponse,
+  { workspace: Workspace }
+>;
+
+export function browserWorkspaceViewport(): WorkspaceViewport | null {
+  if (typeof window === "undefined") return null;
+  const search = window.location.search;
+  return extractSubscribeParam(search)
+    ? null
+    : viewportFromRoute(parseRouteFromSearch(search, true));
+}
+
+function viewportRequestQuery(view: WorkspaceViewport | null) {
+  const query = viewportQuery(view);
+  if (view?.kind === "library" && view.limit)
+    query.set("limit", String(view.limit));
+  return query.toString();
+}
+
+export async function loadWorkspaceBootstrap(
+  userId?: string,
+  signal?: AbortSignal,
+  view = browserWorkspaceViewport(),
+): Promise<WorkspaceBootstrap> {
+  const params = viewportRequestQuery(view);
+  try {
+    return await api<WorkspaceBootstrap>(
+      "/api/workspace/bootstrap" + (params ? "?" + params : ""),
+      undefined,
+      { userId, signal },
+    );
+  } catch (error) {
+    if (!(error instanceof RequestError) || error.status !== 404) throw error;
+    const workspace = await api<Workspace>(
+      "/api/workspace?history=summary",
+      undefined,
+      { userId, signal },
+    );
+    return { cursor: "", workspace };
+  }
+}
+
+type QuestionDetail = Pick<
+  QuestionView,
+  | "id"
+  | "title"
+  | "answer"
+  | "tags"
+  | "revision"
+  | "majorRevision"
+  | "archived"
+  | "needsEditing"
+  | "validation"
+  | "note"
+  | "noteVersion"
+  | "annotations"
+  | "annotationsVersion"
+  | "favorite"
+  | "fsrs"
+  | "studyVersion"
+  | "reviewedRevision"
+  | "releaseVersion"
+>;
+
+function detailVersions(question: QuestionView): QuestionDetailVersions {
+  const { revision, noteVersion, annotationsVersion } = question;
+  return { revision, noteVersion, annotationsVersion };
+}
+
+export function detailCoversWorkspaceState(
+  latest: QuestionView,
+  detail: QuestionDetail,
+): boolean {
+  const target = latest.detailTarget ?? latest;
+  return (
+    detail.revision >= target.revision &&
+    detail.noteVersion >= target.noteVersion &&
+    detail.annotationsVersion >= target.annotationsVersion &&
+    detail.studyVersion >= latest.studyVersion &&
+    (detail.releaseVersion === undefined ||
+      detail.releaseVersion === latest.releaseVersion)
+  );
+}
+
+function keepLoadedDetail(
+  previous: QuestionView | undefined,
+  next: QuestionView,
+): QuestionView {
+  if (
+    !previous ||
+    previous.detailLoaded === false ||
+    next.detailLoaded !== false
+  )
+    return next;
+  const stale =
+    previous.detailStale ||
+    previous.revision !== next.revision ||
+    previous.duplicateKey !== next.duplicateKey ||
+    previous.releaseVersion !== next.releaseVersion ||
+    previous.noteVersion !== next.noteVersion ||
+    previous.annotationsVersion !== next.annotationsVersion;
+  return {
+    ...next,
+    detailLoaded: true,
+    detailStale: Boolean(stale),
+    answer: previous.answer,
+    note: previous.note,
+    annotations: previous.annotations,
+    validation: previous.validation,
+    ...(stale
+      ? { ...detailVersions(previous), detailTarget: detailVersions(next) }
+      : {}),
+    fsrs:
+      previous.studyVersion === next.studyVersion ? previous.fsrs : next.fsrs,
+  };
+}
+
+export function applyWorkspaceChanges(
+  current: Workspace,
+  response: WorkspaceSyncResponse,
+): Workspace {
+  if ("workspace" in response) {
+    const byId = new Map(
+      current.questions.map((question) => [question.id, question]),
+    );
+    return {
+      ...response.workspace,
+      questions: response.workspace.questions.map((question) =>
+        keepLoadedDetail(byId.get(question.id), question),
+      ),
+    };
+  }
+
+  const updates = new Map(
+    response.questions?.map((question) => [question.id, question]),
+  );
+  const cards = new Map(response.cards?.map((card) => [card.id, card]));
+  const removed = new Set(response.removed);
+  if (
+    !updates.size &&
+    !cards.size &&
+    !removed.size &&
+    !response.overview &&
+    !response.concepts
+  )
+    return current;
+  let refreshCounts =
+    updates.size > 0 || removed.size > 0 || Boolean(response.overview);
+  let changed = refreshCounts || Boolean(response.concepts);
+  const nextQuestions: QuestionView[] = [];
+  for (const previous of current.questions) {
+    if (removed.has(previous.id)) continue;
+    const update = updates.get(previous.id);
+    const card = cards.get(previous.id);
+    let next = update ? keepLoadedDetail(previous, update) : previous;
+    updates.delete(previous.id);
+    const target = next.detailTarget ?? next;
+    if (
+      card &&
+      (next.favorite !== card.favorite ||
+        target.noteVersion !== card.noteVersion ||
+        target.annotationsVersion !== card.annotationsVersion ||
+        next.studyVersion !== card.studyVersion)
+    ) {
+      const detailChanged =
+        target.noteVersion !== card.noteVersion ||
+        target.annotationsVersion !== card.annotationsVersion;
+      const reviewChanged = next.studyVersion !== card.studyVersion;
+      if (reviewChanged) refreshCounts = true;
+      next = {
+        ...next,
+        ...card,
+        noteLength: card.noteLength ?? 0,
+        annotationCount: card.annotationCount ?? 0,
+        fsrs: reviewChanged ? card.fsrs : next.fsrs,
+        ...(next.detailLoaded !== false && (next.detailStale || detailChanged)
+          ? {
+              ...detailVersions(next),
+              detailStale: true,
+              detailTarget: {
+                revision: target.revision,
+                noteVersion: card.noteVersion,
+                annotationsVersion: card.annotationsVersion,
+              },
+            }
+          : {}),
+      };
+      changed = true;
+    }
+    nextQuestions.push(next);
+  }
+  nextQuestions.push(...updates.values());
+  if (!changed) return current;
+  if (response.questions?.length)
+    nextQuestions.sort(
+      (a, b) =>
+        Date.parse(a.createdAt) - Date.parse(b.createdAt) ||
+        a.id.localeCompare(b.id),
+    );
+
+  let next: Workspace = {
+    ...current,
+    ...response.concepts,
+    questions: nextQuestions,
+  };
+  if (response.overview) {
+    const titles = new Map(
+      nextQuestions.map((question) => [question.id, question.title]),
+    );
+    next = {
+      ...next,
+      activity: response.overview.activity,
+      stats: { ...next.stats, ...response.overview.stats },
+      recentReviews: response.overview.recentReviews.map((review) =>
+        review.title === "已归档题目" && titles.has(review.questionId)
+          ? { ...review, title: titles.get(review.questionId)! }
+          : review,
+      ),
+    };
+  }
+  if (!refreshCounts || next.preview) return next;
+  const { decks, due, newCount, total } = recomputeDeckCounts(
+    next.decks,
+    nextQuestions,
+    Date.now(),
+  );
+  return {
+    ...next,
+    decks,
+    stats: { ...next.stats, due, new: newCount, total },
+  };
+}
+
+export function useWorkspaceSync(
+  sessionId: string,
+  preload?: () => Promise<WorkspaceBootstrap | null>,
+) {
   const [data, setWorkspace] = useState<Workspace | null>(null);
   const dataRef = useRef<Workspace | null>(null);
   const setData = useCallback((value: Workspace | null) => {
@@ -1099,11 +1376,12 @@ export function useWorkspaceSync(sessionId: string) {
   const pendingCount = useRef(0);
   const lifetime = useRef<AbortController | null>(null);
   const refreshAbort = useRef<AbortController | null>(null);
-  const refreshSeq = useRef(0);
   const mutationEpoch = useRef(0);
   const lastSyncedAt = useRef(0);
-  const etagRef = useRef<string | null>(null);
-  const reconcileAfterMutations = useRef(false);
+  const cursor = useRef("");
+  const firstLoad = useRef(true);
+  const reconcile = useRef(false);
+  const indexRequest = useRef<Promise<Workspace | null> | null>(null);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -1116,143 +1394,225 @@ export function useWorkspaceSync(sessionId: string) {
   }, []);
 
   const refresh = useCallback(
-    async (silent = false) => {
+    async (silent = false, complete = false, expand = false) => {
       const lifeSignal = lifetime.current?.signal;
       if (!lifeSignal || lifeSignal.aborted) return null;
+      if (
+        !complete &&
+        indexRequest.current &&
+        !refreshAbort.current?.signal.aborted
+      )
+        return indexRequest.current;
       refreshAbort.current?.abort();
       const controller = new AbortController();
       refreshAbort.current = controller;
-      const seq = ++refreshSeq.current;
-      const startEpoch = mutationEpoch.current;
+      const epoch = mutationEpoch.current;
       const signal = AbortSignal.any([lifeSignal, controller.signal]);
       try {
-        const sendIfNoneMatch =
-          silent && dataRef.current !== null && Boolean(etagRef.current);
-        const response = await fetch("/api/workspace?history=summary", {
-          method: "GET",
-          headers: {
-            ...(sessionId ? { "X-Workspace-User": sessionId } : {}),
-            ...(sendIfNoneMatch && etagRef.current
-              ? { "If-None-Match": etagRef.current }
-              : {}),
-          },
-          cache: "no-store",
-          signal,
-        });
-        if (response.status === 304 && dataRef.current) {
-          if (
-            signal.aborted ||
-            seq !== refreshSeq.current ||
-            startEpoch !== mutationEpoch.current
-          ) {
-            return null;
-          }
-          lastSyncedAt.current = Date.now();
-          setError("");
-          setSyncError(false);
-          return dataRef.current;
+        const current = dataRef.current;
+        let view =
+          complete || (current && !current.preview)
+            ? null
+            : browserWorkspaceViewport();
+        const currentParams = viewportQuery(
+          current?.preview ?? null,
+        ).toString();
+        const sameView = currentParams === viewportQuery(view).toString();
+        if (
+          sameView &&
+          view?.kind === "library" &&
+          current?.preview?.kind === "library"
+        ) {
+          const currentLimit = current.preview.limit ?? WORKSPACE_PAGE_SIZE;
+          view = {
+            ...view,
+            limit: expand ? currentLimit + WORKSPACE_PAGE_SIZE : currentLimit,
+          };
         }
-        const rawText = await response.text();
-        let parsed: Record<string, unknown> | null = null;
-        if (rawText.trim()) {
+        const viewParams = viewportRequestQuery(view);
+        let response: WorkspaceSyncResponse | undefined;
+        if (current && cursor.current && sameView && !expand) {
           try {
-            const json = JSON.parse(rawText);
-            if (json && typeof json === "object") {
-              parsed = json as Record<string, unknown>;
-            }
-          } catch {
-            if (response.ok) {
-              throw new RequestError("服务器返回格式异常，请稍后重试。", response.status);
-            }
+            response = await api<WorkspaceSyncResponse>(
+              "/api/workspace/changes" + (viewParams ? "?" + viewParams : ""),
+              undefined,
+              {
+                userId: sessionId,
+                signal,
+                workspaceCursor: cursor.current,
+              },
+            );
+          } catch (error) {
+            if (!(error instanceof RequestError) || error.status !== 404)
+              throw error;
           }
+        } else if (!current && firstLoad.current && preload) {
+          const loaded = await preload();
+          if (
+            loaded?.workspace.user.id === sessionId &&
+            (!loaded.workspace.preview ||
+              viewportQuery(loaded.workspace.preview).toString() ===
+                viewportQuery(view).toString())
+          )
+            response = loaded;
         }
-        if (!response.ok) {
-          throw new RequestError(
-            typeof parsed?.error === "string" && parsed.error
-              ? parsed.error
-              : response.status >= 500
-                ? "服务暂时不可用，请稍后重试。"
-                : "请求失败，请重试。",
-            response.status,
-            typeof parsed?.code === "string" ? parsed.code : undefined,
-          );
-        }
-        if (!parsed) {
-          throw new RequestError("服务器返回为空，请稍后重试。", response.status);
-        }
-        const result = parsed as unknown as Workspace;
-        if (result.user.id !== sessionId) {
+        if (signal.aborted) return null;
+        firstLoad.current = false;
+        response ??= await loadWorkspaceBootstrap(sessionId, signal, view);
+        if (signal.aborted || epoch !== mutationEpoch.current) return null;
+        if (
+          "workspace" in response &&
+          response.workspace.user.id !== sessionId
+        ) {
           window.location.reload();
           return null;
         }
-        if (
-          signal.aborted ||
-          seq !== refreshSeq.current ||
-          startEpoch !== mutationEpoch.current
-        ) {
-          return null;
-        }
-        etagRef.current = response.headers.get("etag");
-        reconcileAfterMutations.current = false;
+        const latest = dataRef.current;
+        const next = latest
+          ? applyWorkspaceChanges(latest, response)
+          : "workspace" in response
+            ? response.workspace
+            : null;
+        if (!next) return null;
+        cursor.current = response.cursor;
+        reconcile.current = false;
         lastSyncedAt.current = Date.now();
-        setData(result);
+        if (next !== latest) setData(next);
         setError("");
         setSyncError(false);
-        return result;
-      } catch (e) {
+        return next;
+      } catch (error) {
+        if (signal.aborted) return null;
         if (
-          signal.aborted ||
-          (e instanceof DOMException && e.name === "AbortError")
+          error instanceof RequestError &&
+          (error.code === "ACCOUNT_CHANGED" || error.status === 401)
         ) {
-          return null;
-        }
-        if (e instanceof RequestError && e.code === "ACCOUNT_CHANGED") {
-          window.location.reload();
-          return null;
-        }
-        if (e instanceof RequestError && e.status === 401) {
           setData(null);
           window.location.reload();
         } else if (silent) {
           setSyncError(true);
         } else {
-          setError(e instanceof Error ? e.message : "资料暂时无法读取。");
+          setError(
+            error instanceof Error ? error.message : "资料暂时无法读取。",
+          );
         }
         return null;
       } finally {
-        if (refreshAbort.current === controller) {
-          refreshAbort.current = null;
-        }
+        if (refreshAbort.current === controller) refreshAbort.current = null;
       }
     },
-    [sessionId, setData],
+    [sessionId, preload, setData],
+  );
+
+  const loadWorkspaceIndex = useCallback(() => {
+    const current = dataRef.current;
+    if (!current?.preview) return Promise.resolve(current);
+    if (indexRequest.current) return indexRequest.current;
+    const loading = refresh(true, true);
+    indexRequest.current = loading;
+    void loading.finally(() => {
+      if (indexRequest.current === loading) indexRequest.current = null;
+    });
+    return loading;
+  }, [refresh]);
+
+  const expandWorkspaceList = useCallback(() => {
+    const current = dataRef.current;
+    if (current?.preview?.kind !== "library") return Promise.resolve(current);
+    if ((current.preview.limit ?? WORKSPACE_PAGE_SIZE) >= WORKSPACE_MAX_WINDOW)
+      return loadWorkspaceIndex();
+    return refresh(true, false, true);
+  }, [loadWorkspaceIndex, refresh]);
+
+  const loadQuestion = useCallback(
+    async (id: string, force = false) => {
+      const signal = lifetime.current?.signal;
+      const before = dataRef.current?.questions.find(
+        (question) => question.id === id,
+      );
+      if (!signal || signal.aborted || !before) return false;
+      try {
+        const detail = await api<QuestionDetail>(
+          "/api/questions?id=" + encodeURIComponent(id),
+          undefined,
+          {
+            userId: sessionId,
+            signal,
+          },
+        );
+        const current = dataRef.current;
+        if (signal.aborted || !current) return false;
+        const latest = current.questions.find((question) => question.id === id);
+        if (
+          !latest ||
+          !detailCoversWorkspaceState(latest, detail) ||
+          latest.releaseVersion !== before.releaseVersion ||
+          latest.duplicateKey !== before.duplicateKey
+        )
+          return Boolean(latest && latest.detailLoaded !== false);
+        if (
+          !force &&
+          latest.detailLoaded === true &&
+          !latest.detailStale &&
+          latest !== before
+        )
+          return true;
+        const hydrated: QuestionView = {
+          ...latest,
+          ...detail,
+          detailLoaded: true,
+          detailStale: false,
+          detailTarget: undefined,
+          deckId: latest.deckId,
+          groupId: latest.groupId,
+          position: latest.position,
+          favorite:
+            latest.favorite !== before.favorite
+              ? latest.favorite
+              : detail.favorite,
+          hasAnswer: Boolean(detail.answer.trim()),
+          noteLength: detail.note.trim().length,
+          annotationCount: detail.annotations.length,
+        };
+        setData({
+          ...current,
+          questions: current.questions.map((question) =>
+            question === latest ? hydrated : question,
+          ),
+        });
+        return true;
+      } catch (error) {
+        if (!signal.aborted && error instanceof RequestError) {
+          if (error.status === 401 || error.code === "ACCOUNT_CHANGED")
+            window.location.reload();
+          if (error.status === 404) void refresh(true);
+        }
+        return false;
+      }
+    },
+    [refresh, sessionId, setData],
   );
 
   useEffect(() => {
-    setData(null);
-    setError("");
-    lastSyncedAt.current = 0;
-    etagRef.current = null;
-    reconcileAfterMutations.current = false;
-    if (!sessionId) return;
     void refresh();
-
     function onFocus() {
-      if (document.visibilityState !== "visible") return;
-      if (pendingCount.current > 0) return;
-      if (Date.now() - lastSyncedAt.current < FOCUS_STALE_MS) return;
-      void refresh(true);
+      if (document.visibilityState !== "visible" || pendingCount.current > 0)
+        return;
+      if (Date.now() - lastSyncedAt.current >= FOCUS_STALE_MS)
+        void refresh(true);
     }
     function onOnline() {
-      if (pendingCount.current > 0) return;
-      if (document.visibilityState === "visible") void refresh(true);
+      if (!pendingCount.current && document.visibilityState === "visible")
+        void refresh(true);
     }
     const timer = window.setInterval(() => {
-      if (pendingCount.current > 0) return;
-      if (document.visibilityState !== "visible" || !navigator.onLine) return;
-      void refresh(true);
+      if (
+        !pendingCount.current &&
+        document.visibilityState === "visible" &&
+        navigator.onLine
+      )
+        void refresh(true);
     }, POLL_INTERVAL_MS);
-
     window.addEventListener("focus", onFocus);
     window.addEventListener("online", onOnline);
     return () => {
@@ -1260,7 +1620,7 @@ export function useWorkspaceSync(sessionId: string) {
       window.removeEventListener("online", onOnline);
       window.clearInterval(timer);
     };
-  }, [sessionId, refresh, setData]);
+  }, [refresh]);
 
   const mutate: WorkspaceMutate = useCallback(
     async (url, payload, options) => {
@@ -1268,70 +1628,74 @@ export function useWorkspaceSync(sessionId: string) {
       if (!signal || signal.aborted) return null;
       pendingCount.current += 1;
       setPending((n) => n + 1);
-      // Invalidate any already-in-flight workspace refresh BEFORE the mutation starts
-      // so stale server snapshots can never race back and overwrite optimistic/fresh state.
       mutationEpoch.current += 1;
       refreshAbort.current?.abort();
       try {
         const result = await api<Record<string, unknown>>(url, payload, {
           userId: sessionId,
           signal,
+          workspaceSync: dataRef.current?.compact,
         });
         if (signal.aborted) return null;
         mutationEpoch.current += 1;
         refreshAbort.current?.abort();
-        // A mutation only describes its own changes, which may omit other clients' writes.
-        etagRef.current = null;
-        reconcileAfterMutations.current = true;
+        reconcile.current = true;
+        const previous = dataRef.current;
+        const action = (payload as { action?: string } | null)?.action;
+        const patchVisibleRecord =
+          url === "/api/questions" &&
+          ["favorite", "note", "edit"].includes(action ?? "");
         const patched =
-          dataRef.current !== null
-            ? applyLocalWorkspacePatch(dataRef.current, url, payload, result)
+          !previous?.preview || patchVisibleRecord
+            ? applyLocalWorkspacePatch(previous, url, payload, result)
             : null;
-        if (patched) {
-          setData(patched);
-        } else {
+        if (patched)
+          setData(
+            previous?.preview
+              ? { ...patched, stats: previous.stats, decks: previous.decks }
+              : patched,
+          );
+        else {
           const refreshed = await refresh(true);
-          if (!refreshed && !signal.aborted) {
+          if (!refreshed && !signal.aborted)
             toast.warning("操作已保存，但刷新列表失败，请稍后重试同步。");
-          }
         }
         return result;
-      } catch (e) {
+      } catch (error) {
         if (signal.aborted) return null;
-        if (e instanceof RequestError && e.status === 401) {
-          window.location.reload();
-          return null;
-        }
-        if (e instanceof RequestError && e.code === "ACCOUNT_CHANGED") {
+        if (
+          error instanceof RequestError &&
+          (error.status === 401 || error.code === "ACCOUNT_CHANGED")
+        ) {
           window.location.reload();
           return null;
         }
         if (
-          e instanceof RequestError &&
-          e.code &&
-          options?.throwOnCodes?.includes(e.code)
-        ) {
-          throw e;
-        }
-        toast.error(e instanceof Error ? e.message : "操作失败，请重试。");
-        if (e instanceof RequestError && e.status === 409) {
-          etagRef.current = null;
-          await refresh(true);
+          error instanceof RequestError &&
+          error.code &&
+          options?.throwOnCodes?.includes(error.code)
+        )
+          throw error;
+        toast.error(
+          error instanceof Error ? error.message : "操作失败，请重试。",
+        );
+        if (error instanceof RequestError && error.status === 409) {
+          const input = payload as
+            { id?: string; questionId?: string } | undefined;
+          const id = input?.id ?? input?.questionId;
+          if (id && (url === "/api/questions" || url === "/api/reviews")) {
+            if (!(await loadQuestion(id, true))) await refresh(true);
+          } else await refresh(true);
         }
         return null;
       } finally {
         pendingCount.current = Math.max(0, pendingCount.current - 1);
         setPending((n) => Math.max(0, n - 1));
-        if (
-          !pendingCount.current &&
-          reconcileAfterMutations.current &&
-          !signal.aborted
-        ) {
+        if (!pendingCount.current && reconcile.current && !signal.aborted)
           void refresh(true);
-        }
       }
     },
-    [sessionId, refresh, setData],
+    [loadQuestion, refresh, sessionId, setData],
   );
 
   return {
@@ -1344,5 +1708,8 @@ export function useWorkspaceSync(sessionId: string) {
     lifetime,
     refresh,
     mutate,
+    loadQuestion,
+    loadWorkspaceIndex,
+    expandWorkspaceList,
   };
 }

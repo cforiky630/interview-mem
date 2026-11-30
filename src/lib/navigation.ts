@@ -140,8 +140,10 @@ export function parseRouteFromSearch(search: string, coldLoad = false): RouteSta
     };
   }
   if (rawView === "question") {
-    const questionId = normalizeIdParam(params.get("id"));
-    if (!questionId) return { view: "library" };
+    const questionId = params.get("id");
+    if (!questionId || questionId.length > 120 || questionId.includes("\0")) {
+      return { view: "library" };
+    }
     const rawFrom = params.get("from") as AppView | null;
     const originView: AppView =
       rawFrom && ORIGIN_VIEWS.has(rawFrom) ? rawFrom : "library";

@@ -1,15 +1,14 @@
 import { eq, and, sql } from "drizzle-orm";
-import { z } from "zod";
 import { route } from "@/server/api";
 import { accessibleQuestion } from "@/server/workspace";
 import { getDb } from "@/db";
 import { imports, questions } from "@/db/schema";
 import { AppError } from "@/server/errors";
+import { questionIdSchema } from "@/server/resource-ids";
 export const GET = route(async (request, user) => {
-  const id = z
-    .string()
-    .uuid()
-    .parse(new URL(request.url).searchParams.get("questionId"));
+  const id = questionIdSchema.parse(
+    new URL(request.url).searchParams.get("questionId"),
+  );
   if (!(await accessibleQuestion(user.id, id)).isOwner)
     throw new AppError(403, "导入原文仅题目所有者可见。");
   const db = await getDb();

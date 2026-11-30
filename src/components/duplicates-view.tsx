@@ -187,11 +187,11 @@ export function DuplicatesView({
                           <span>
                             {reps > 0 ? `已复习 ${reps} 次` : "新题"}
                           </span>
-                          {q.note.trim() && (
-                            <span>笔记 {q.note.trim().length} 字</span>
+                          {Boolean(q.noteLength ?? q.note.trim().length) && (
+                            <span>笔记 {q.noteLength ?? q.note.trim().length} 字</span>
                           )}
-                          {q.annotations.length > 0 && (
-                            <span>{q.annotations.length} 条批注</span>
+                          {(q.annotationCount ?? q.annotations.length) > 0 && (
+                            <span>{q.annotationCount ?? q.annotations.length} 条批注</span>
                           )}
                           {q.tags.length > 0 && (
                             <span>{q.tags.slice(0, 3).join(" · ")}</span>

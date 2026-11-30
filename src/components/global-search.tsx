@@ -9,6 +9,7 @@ import {
   type WorkspaceSearchResult,
 } from "@/lib/workspace-search";
 import type { Workspace } from "@/lib/types";
+import { api } from "@/lib/client";
 import { Button } from "./ui/button";
 import { Dialog } from "./ui/dialog";
 import "./global-search.css";
@@ -39,13 +40,32 @@ export function GlobalSearch({
   const deferredQuery = useDeferredValue(query.trim());
   const input = useRef<HTMLInputElement>(null);
   const { questions, concepts } = data;
-  const results = useMemo(
+  const [remote, setRemote] = useState<{ key: string; results: WorkspaceSearchResult[] }>();
+  const searchKey = filter + "\0" + deferredQuery;
+  useEffect(() => {
+    if (!open || !data.compact || !deferredQuery) return;
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      const params = new URLSearchParams({ q: deferredQuery, filter });
+      void api<{ results: WorkspaceSearchResult[] }>("/api/workspace/search?" + params, undefined, {
+        userId: data.user.id, signal: controller.signal,
+      }).then(({ results }) => {
+        if (!controller.signal.aborted) setRemote({ key: searchKey, results });
+      }).catch(() => {});
+    }, 150);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [data.compact, data.user.id, deferredQuery, filter, open, searchKey]);
+  const localResults = useMemo(
     () =>
-      open
+      open && (!data.compact || remote?.key !== searchKey)
         ? searchWorkspace({ questions, concepts }, deferredQuery, filter)
         : [],
-    [open, questions, concepts, deferredQuery, filter],
+    [open, questions, concepts, deferredQuery, filter, data.compact, remote?.key, searchKey],
   );
+  const results = open && data.compact && remote?.key === searchKey ? remote.results : localResults;
   const highlight = useMemo(() => {
     const terms = searchTerms(deferredQuery).sort(
       (a, b) => b.length - a.length,

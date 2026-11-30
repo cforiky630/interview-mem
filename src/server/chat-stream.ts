@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { deckIdSchema } from "@/server/resource-ids";
+import { deckIdSchema, questionIdSchema } from "@/server/resource-ids";
 import type { ProviderToolCall } from "@/server/ai";
 import { MAX_REVIEW_ANSWER_LENGTH } from "@/lib/review-queue";
 import type { ChatMessageMeta, ChatToolStep } from "@/lib/types";
@@ -18,7 +18,7 @@ export const chatScopeParamSchema = z.enum(["question", "deck", "workspace"]);
 
 export const chatBodySchema = z.object({
   scope: chatScopeParamSchema.default("question"),
-  questionId: z.string().uuid().optional(),
+  questionId: questionIdSchema.optional(),
   questionRevision: z.number().int().positive().optional(),
   deckId: deckIdSchema.optional(),
   conceptFolderId: conceptFolderIdSchema.nullable().optional(),

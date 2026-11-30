@@ -1,5 +1,5 @@
 import type { DeckGroupView, DeckView, QuestionView } from "./types";
-import { isQuestionDue, type QuestionScope } from "./review-queue";
+import { hasQuestionAnswer, isQuestionDue, type QuestionScope } from "./review-queue";
 
 export const ROOT_FOLDER_LABEL = "我的资料";
 export const MAX_FOLDER_DEPTH = 8;
@@ -528,8 +528,8 @@ export function findExactDuplicateClusters(
   const buckets = new Map<string, { isBlank: boolean; items: QuestionView[] }>();
   for (const q of questions) {
     if (!q.isOwner || q.archived) continue;
-    const isBlank = !q.answer.trim();
-    const contentKey = normalizedContentKey(q.title, q.answer);
+    const isBlank = !hasQuestionAnswer(q);
+    const contentKey = q.duplicateKey ?? normalizedContentKey(q.title, q.answer);
     const bucketKey = isBlank
       ? `blank::${q.deckId ?? ""}::${contentKey}`
       : `full::${contentKey}`;
@@ -541,8 +541,8 @@ export function findExactDuplicateClusters(
   const scorePrimary = (q: QuestionView) => {
     const reps = q.fsrs?.reps ?? 0;
     const stability = q.fsrs?.stability ?? 0;
-    const noteBonus = q.note.trim().length > 0 ? 100 : 0;
-    const annBonus = q.annotations.length * 20;
+    const noteBonus = (q.noteLength ?? q.note.trim().length) > 0 ? 100 : 0;
+    const annBonus = (q.annotationCount ?? q.annotations.length) * 20;
     const favBonus = q.favorite ? 50 : 0;
     return reps * 1000 + stability * 10 + noteBonus + annBonus + favBonus;
   };

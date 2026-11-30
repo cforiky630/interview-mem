@@ -31,6 +31,7 @@ export const POST = route(
       return withWorkspaceEtag(
         user.id,
         NextResponse.json(await restorePersonalBackup(user.id, data)),
+        request,
       );
     }),
   true,

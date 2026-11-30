@@ -2,6 +2,7 @@ import {
   and,
   asc,
   eq,
+  getTableColumns,
   inArray,
   isNull,
   lte,
@@ -13,6 +14,7 @@ import {
   conversations,
   decks,
   imports,
+  questionMarkdownFields,
   questions,
   reviewEvents,
   studyCards,
@@ -48,7 +50,7 @@ export async function mutateOwnedQuestion<T>(
 ) {
   const db = await getDb();
   const [before] = await db
-    .select()
+    .select({ deckId: questions.deckId })
     .from(questions)
     .where(and(eq(questions.id, id), eq(questions.ownerId, userId)));
   if (!before) throw new AppError(404, "题目不存在或没有管理权限。");
@@ -69,7 +71,7 @@ export async function mutateOwnedQuestion<T>(
           .for("no key update")
       : [];
     const [question] = await tx
-      .select()
+      .select({ ...getTableColumns(questions), ...questionMarkdownFields })
       .from(questions)
       .where(and(eq(questions.id, id), eq(questions.ownerId, userId)))
       .for("no key update");
@@ -404,17 +406,15 @@ export async function batchMutateQuestions(
     }
 
     if (movableIds.length) {
-      let pos = await nextQuestionPosition(tx, userId, destId);
-      for (const id of movableIds) {
-        await tx
-          .update(questions)
-          .set({
-            deckId: destId,
-            position: pos++,
-            updatedAt: now,
-          })
-          .where(eq(questions.id, id));
-      }
+      const position = await nextQuestionPosition(tx, userId, destId);
+      await tx.execute(sql`
+        update ${questions} as q
+        set deck_id = ${destId}, position = ${position}::int + selected.ordinality - 1,
+            updated_at = ${now.toISOString()}::timestamptz
+        from jsonb_array_elements_text(${JSON.stringify(movableIds)}::jsonb)
+          with ordinality as selected(id, ordinality)
+        where q.id = selected.id and q.owner_id = ${userId}
+      `);
     }
     return {
       ok: true,
@@ -655,6 +655,12 @@ export async function cleanupExpiredQuestions({
 }: { userId?: string; now?: Date } = {}) {
   const db = await getDb();
   return db.transaction(async (tx) => {
+    if (!userId) {
+      const lock = await tx.execute<{ acquired: boolean }>(
+        sql`select pg_try_advisory_xact_lock(1936222578, 1) as acquired`,
+      );
+      if (!lock.rows[0]?.acquired) return 0;
+    }
     const expired = await tx
       .select({
         id: questions.id,
@@ -678,34 +684,15 @@ export async function cleanupExpiredQuestions({
     if (!expired.length) return 0;
     const ids = expired.map((q) => q.id);
     // Pair each question with its owner so no subscriber loses personal notes or attempts.
-    for (const owner of [...new Set(expired.map((q) => q.ownerId))].sort()) {
-      const ownedIds = expired
-        .filter((q) => q.ownerId === owner)
-        .map((q) => q.id);
-      await tx
-        .delete(conversations)
-        .where(
-          and(
-            eq(conversations.userId, owner),
-            inArray(conversations.questionId, ownedIds),
-          ),
-        );
-      await tx
-        .delete(reviewEvents)
-        .where(
-          and(
-            eq(reviewEvents.userId, owner),
-            inArray(reviewEvents.questionId, ownedIds),
-          ),
-        );
-      await tx
-        .delete(studyCards)
-        .where(
-          and(
-            eq(studyCards.userId, owner),
-            inArray(studyCards.questionId, ownedIds),
-          ),
-        );
+    const keys = JSON.stringify(
+      expired.map(({ id, ownerId }) => ({ id, owner: ownerId })),
+    );
+    for (const table of [conversations, reviewEvents, studyCards]) {
+      await tx.execute(sql`
+        delete from ${table} as data
+        using jsonb_to_recordset(${keys}::jsonb) as expired(id text, owner text)
+        where data.question_id = expired.id and data.user_id = expired.owner
+      `);
     }
     await tx
       .update(questions)
@@ -722,19 +709,23 @@ export async function cleanupExpiredQuestions({
         updatedAt: now,
       })
       .where(inArray(questions.id, ids));
-    for (const id of [
-      ...new Set(
-        expired.map((q) => q.importId).filter((id): id is string => !!id),
-      ),
-    ].sort()) {
-      const stillReferenced = await tx
-        .select({ id: questions.id })
-        .from(questions)
-        .where(eq(questions.importId, id))
-        .limit(1);
-      if (!stillReferenced.length)
-        await tx.delete(imports).where(eq(imports.id, id));
-    }
+    const importIds = [
+      ...new Set(expired.flatMap((q) => (q.importId ? [q.importId] : []))),
+    ];
+    if (importIds.length)
+      await tx
+        .delete(imports)
+        .where(
+          and(
+            inArray(imports.id, importIds),
+            notExists(
+              tx
+                .select({ id: questions.id })
+                .from(questions)
+                .where(eq(questions.importId, imports.id)),
+            ),
+          ),
+        );
     return ids.length;
   });
 }
@@ -776,6 +767,10 @@ export async function startQuestionTrashCleanup() {
     for (let batch = 0; batch < 10; batch++)
       if ((await cleanupExpiredQuestions()) < 200) break;
     await cleanupOrphanedImportPreviews();
+    const db = await getDb();
+    await db.execute(
+      sql`delete from workspace_changes where recorded_at < now() - interval '2 days'`,
+    );
   };
   const initialTimer = setTimeout(() => {
     void sweep().catch(() =>

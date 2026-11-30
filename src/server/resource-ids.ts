@@ -19,3 +19,10 @@ export const deckIdSchema = z
       id.isWellFormed(),
     "文件夹标识无效。",
   );
+
+// Personal backups have always accepted opaque question IDs up to 120 characters.
+export const questionIdSchema = z
+  .string("题目标识无效。")
+  .min(1, "缺少题目标识。")
+  .max(120, "题目标识无效。")
+  .refine((id) => !id.includes("\0") && id.isWellFormed(), "题目标识无效。");

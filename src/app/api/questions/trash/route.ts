@@ -2,7 +2,6 @@ import { and, desc, eq, gt, isNull } from "drizzle-orm";
 import { getDb } from "@/db";
 import { questions } from "@/db/schema";
 import { route } from "@/server/api";
-import { cleanupExpiredQuestions } from "@/server/question-lifecycle";
 import { TRASH_RETENTION_MS, questionExpiresAt } from "@/lib/question-trash";
 import {
   formatOwnedFolderPath,
@@ -11,7 +10,6 @@ import {
 import { ROOT_FOLDER_LABEL } from "@/lib/folders";
 
 export const GET = route(async (_request, user) => {
-  await cleanupExpiredQuestions({ userId: user.id });
   const db = await getDb();
   const [rows, activeFolders] = await Promise.all([
     db

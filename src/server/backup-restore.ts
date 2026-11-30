@@ -255,7 +255,11 @@ const studyCardBackupSchema = z
     favorite: z.boolean().optional().default(false),
     note: z.string().max(100_000).optional().default(""),
     noteVersion: z.number().int().min(0).optional().default(0),
-    annotations: z.array(annotationBackupSchema).max(100).optional().default([]),
+    annotations: z
+      .array(annotationBackupSchema)
+      .max(100)
+      .optional()
+      .default([]),
     annotationsVersion: z.number().int().min(0).optional().default(0),
     updatedAt: z.string().optional(),
   })
@@ -270,7 +274,11 @@ const reviewBackupSchema = z
     rating: z.number().int().min(1).max(4),
     answer: z.string().max(50_000).nullable().optional().default(null),
     questionRevision: z.number().int().min(1).optional().default(1),
-    before: z.record(z.string(), z.unknown()).nullable().optional().default(null),
+    before: z
+      .record(z.string(), z.unknown())
+      .nullable()
+      .optional()
+      .default(null),
     after: z.record(z.string(), z.unknown()),
     createdAt: z.string().optional(),
   })
@@ -344,7 +352,10 @@ const messageBackupSchema = z
 const conversationBackupSchema = z
   .object({
     id: uuidOrString,
-    scope: z.enum(["question", "deck", "workspace"]).optional().default("question"),
+    scope: z
+      .enum(["question", "deck", "workspace"])
+      .optional()
+      .default("question"),
     deckId: uuidOrString.nullable().optional().default(null),
     questionId: uuidOrString.nullable().optional().default(null),
     quote: z.string().max(20_000).optional().default(""),
@@ -529,7 +540,7 @@ function sanitizeVisibility(value: string): string {
 }
 
 function sanitizeTimeZone(value: string | undefined): string {
-  if (!value || /^[+-]\d/.test(value)) return "Asia/Shanghai";
+  if (!value) return "Asia/Shanghai";
   try {
     new Intl.DateTimeFormat("en", { timeZone: value });
     return value;
@@ -609,10 +620,8 @@ function sanitizeAnnotations(
       comment: item.comment.trim().slice(0, 2000),
       color,
       ...(conceptId ? { conceptId } : {}),
-      createdAt:
-        typeof item.createdAt === "string" ? item.createdAt : nowIso,
-      updatedAt:
-        typeof item.updatedAt === "string" ? item.updatedAt : nowIso,
+      createdAt: typeof item.createdAt === "string" ? item.createdAt : nowIso,
+      updatedAt: typeof item.updatedAt === "string" ? item.updatedAt : nowIso,
     });
   }
   return result;
@@ -733,10 +742,7 @@ export async function restorePersonalBackup(
     );
     const allDeckIds = [
       ...new Set([
-        ...withRemapped(
-          data.decks.map((d) => d.id).filter(Boolean),
-          "deck",
-        ),
+        ...withRemapped(data.decks.map((d) => d.id).filter(Boolean), "deck"),
         ...withRemapped(
           groupCandidates.map((g) => g.id).filter(Boolean),
           "group",
@@ -803,124 +809,108 @@ export async function restorePersonalBackup(
       ]),
     ];
 
-    const [
-      existingPrefRows,
-      existingUserQuestionAny,
-      existingUserReviewAny,
-      existingDecks,
-      existingSubs,
-      existingImports,
-      existingQuestions,
-      existingStudyCards,
-      existingReviews,
-      existingConvs,
-      existingMsgs,
-      currentOwnedFolders,
-      existingConceptsByIds,
-      currentUserConcepts,
-      existingConceptFoldersByIds,
-      currentUserConceptFolders,
-    ] = await Promise.all([
+    const existingPrefRows = await tx
+      .select({
+        userId: preferences.userId,
+        dailyGoal: preferences.dailyGoal,
+        dailyNewLimit: preferences.dailyNewLimit,
+        theme: preferences.theme,
+        timeZone: preferences.timeZone,
+      })
+      .from(preferences)
+      .where(eq(preferences.userId, userId));
+    const existingUserQuestionAny = await tx
+      .select({ id: questions.id })
+      .from(questions)
+      .where(and(eq(questions.ownerId, userId), isNull(questions.purgedAt)))
+      .limit(1);
+    const existingUserReviewAny = await tx
+      .select({ id: reviewEvents.id })
+      .from(reviewEvents)
+      .where(eq(reviewEvents.userId, userId))
+      .limit(1);
+    const existingDecks = await queryInChunks(allDeckIds, (chunk) =>
       tx
         .select({
-          userId: preferences.userId,
-          dailyGoal: preferences.dailyGoal,
-          dailyNewLimit: preferences.dailyNewLimit,
-          theme: preferences.theme,
-          timeZone: preferences.timeZone,
+          id: decks.id,
+          ownerId: decks.ownerId,
+          parentId: decks.parentId,
+          title: decks.title,
+          visibility: decks.visibility,
+          publishedVersion: decks.publishedVersion,
+          deletedAt: decks.deletedAt,
         })
-        .from(preferences)
-        .where(eq(preferences.userId, userId)),
+        .from(decks)
+        .where(inArray(decks.id, chunk)),
+    );
+    const existingSubs = await tx
+      .select({
+        deckId: subscriptions.deckId,
+        seenVersion: subscriptions.seenVersion,
+      })
+      .from(subscriptions)
+      .where(eq(subscriptions.userId, userId));
+    const existingImports = await queryInChunks(allImportIds, (chunk) =>
       tx
-        .select({ id: questions.id })
+        .select({ id: imports.id, userId: imports.userId })
+        .from(imports)
+        .where(inArray(imports.id, chunk)),
+    );
+    const existingQuestions = await queryInChunks(allQuestionIds, (chunk) =>
+      tx
+        .select({
+          id: questions.id,
+          ownerId: questions.ownerId,
+          deckId: questions.deckId,
+          deletedAt: questions.deletedAt,
+          purgedAt: questions.purgedAt,
+        })
         .from(questions)
-        .where(and(eq(questions.ownerId, userId), isNull(questions.purgedAt)))
-        .limit(1),
+        .where(inArray(questions.id, chunk)),
+    );
+    const existingStudyCards = await tx
+      .select({ questionId: studyCards.questionId })
+      .from(studyCards)
+      .where(eq(studyCards.userId, userId));
+    const existingReviews = await queryInChunks(allReviewIds, (chunk) =>
       tx
-        .select({ id: reviewEvents.id })
+        .select({ id: reviewEvents.id, userId: reviewEvents.userId })
         .from(reviewEvents)
-        .where(eq(reviewEvents.userId, userId))
-        .limit(1),
-      queryInChunks(allDeckIds, (chunk) =>
-        tx
-          .select({
-            id: decks.id,
-            ownerId: decks.ownerId,
-            parentId: decks.parentId,
-            title: decks.title,
-            visibility: decks.visibility,
-            publishedVersion: decks.publishedVersion,
-            deletedAt: decks.deletedAt,
-          })
-          .from(decks)
-          .where(inArray(decks.id, chunk)),
-      ),
+        .where(inArray(reviewEvents.id, chunk)),
+    );
+    const existingConvs = await queryInChunks(allConvIds, (chunk) =>
       tx
-        .select({
-          deckId: subscriptions.deckId,
-          seenVersion: subscriptions.seenVersion,
-        })
-        .from(subscriptions)
-        .where(eq(subscriptions.userId, userId)),
-      queryInChunks(allImportIds, (chunk) =>
-        tx
-          .select({ id: imports.id, userId: imports.userId })
-          .from(imports)
-          .where(inArray(imports.id, chunk)),
-      ),
-      queryInChunks(allQuestionIds, (chunk) =>
-        tx
-          .select({
-            id: questions.id,
-            ownerId: questions.ownerId,
-            deckId: questions.deckId,
-            deletedAt: questions.deletedAt,
-            purgedAt: questions.purgedAt,
-          })
-          .from(questions)
-          .where(inArray(questions.id, chunk)),
-      ),
+        .select({ id: conversations.id, userId: conversations.userId })
+        .from(conversations)
+        .where(inArray(conversations.id, chunk)),
+    );
+    const existingMsgs = await queryInChunks(allMsgIds, (chunk) =>
       tx
-        .select({ questionId: studyCards.questionId })
-        .from(studyCards)
-        .where(eq(studyCards.userId, userId)),
-      queryInChunks(allReviewIds, (chunk) =>
-        tx
-          .select({ id: reviewEvents.id, userId: reviewEvents.userId })
-          .from(reviewEvents)
-          .where(inArray(reviewEvents.id, chunk)),
-      ),
-      queryInChunks(allConvIds, (chunk) =>
-        tx
-          .select({ id: conversations.id, userId: conversations.userId })
-          .from(conversations)
-          .where(inArray(conversations.id, chunk)),
-      ),
-      queryInChunks(allMsgIds, (chunk) =>
-        tx
-          .select({ id: messages.id })
-          .from(messages)
-          .where(inArray(messages.id, chunk)),
-      ),
-      loadActiveOwnedFolders(tx, userId),
-      queryInChunks(allConceptIds, (chunk) =>
-        tx
-          .select({
-            id: concepts.id,
-            userId: concepts.userId,
-            normalizedKey: concepts.normalizedKey,
-          })
-          .from(concepts)
-          .where(inArray(concepts.id, chunk)),
-      ),
+        .select({ id: messages.id })
+        .from(messages)
+        .where(inArray(messages.id, chunk)),
+    );
+    const currentOwnedFolders = await loadActiveOwnedFolders(tx, userId);
+    const existingConceptsByIds = await queryInChunks(allConceptIds, (chunk) =>
       tx
         .select({
           id: concepts.id,
+          userId: concepts.userId,
           normalizedKey: concepts.normalizedKey,
         })
         .from(concepts)
-        .where(eq(concepts.userId, userId)),
-      queryInChunks(allConceptFolderIds, (chunk) =>
+        .where(inArray(concepts.id, chunk)),
+    );
+    const currentUserConcepts = await tx
+      .select({
+        id: concepts.id,
+        normalizedKey: concepts.normalizedKey,
+      })
+      .from(concepts)
+      .where(eq(concepts.userId, userId));
+    const existingConceptFoldersByIds = await queryInChunks(
+      allConceptFolderIds,
+      (chunk) =>
         tx
           .select({
             id: conceptFolders.id,
@@ -930,12 +920,11 @@ export async function restorePersonalBackup(
           })
           .from(conceptFolders)
           .where(inArray(conceptFolders.id, chunk)),
-      ),
-      tx
-        .select()
-        .from(conceptFolders)
-        .where(eq(conceptFolders.userId, userId)),
-    ]);
+    );
+    const currentUserConceptFolders = await tx
+      .select()
+      .from(conceptFolders)
+      .where(eq(conceptFolders.userId, userId));
 
     const existingDeckById = new Map(existingDecks.map((d) => [d.id, d]));
     const existingSubSet = new Set(existingSubs.map((s) => s.deckId));
@@ -1030,7 +1019,9 @@ export async function restorePersonalBackup(
       validOwnedDeckIds.add(row.id);
     };
 
-    const clampParentForDepth = (candidateParentId: string | null): string | null => {
+    const clampParentForDepth = (
+      candidateParentId: string | null,
+    ): string | null => {
       if (!candidateParentId || !tree.byId.has(candidateParentId)) return null;
       let cursor: string | null = candidateParentId;
       while (cursor && folderDepth(tree, cursor) >= MAX_FOLDER_DEPTH) {
@@ -1054,7 +1045,11 @@ export async function restorePersonalBackup(
       if (existingSibling) return existingSibling.id;
 
       const existingById = existingDeckById.get(deterministicId);
-      if (existingById && existingById.ownerId === userId && !existingById.deletedAt) {
+      if (
+        existingById &&
+        existingById.ownerId === userId &&
+        !existingById.deletedAt
+      ) {
         return existingById.id;
       }
       const id = existingById ? crypto.randomUUID() : deterministicId;
@@ -1086,9 +1081,7 @@ export async function restorePersonalBackup(
     let restoredDecks = 0;
     let skippedDecks = 0;
 
-    const subRowByDeck = new Map(
-      data.subscriptions.map((s) => [s.deckId, s]),
-    );
+    const subRowByDeck = new Map(data.subscriptions.map((s) => [s.deckId, s]));
 
     // Partition backup decks into accessible subscriptions vs owned/materialized folders.
     const ownedOrMaterializedDecks: z.infer<typeof deckBackupSchema>[] = [];
@@ -1171,7 +1164,10 @@ export async function restorePersonalBackup(
       let resolvedParentId: string | null = null;
       if (deck.parentId) {
         const mappedParent = deckMap.get(deck.parentId) ?? deck.parentId;
-        if (mappedParent !== targetDeckId && validOwnedDeckIds.has(mappedParent)) {
+        if (
+          mappedParent !== targetDeckId &&
+          validOwnedDeckIds.has(mappedParent)
+        ) {
           resolvedParentId = clampParentForDepth(mappedParent);
         }
       } else if (data.version <= 2 && deck.groupName.trim()) {
@@ -1230,6 +1226,7 @@ export async function restorePersonalBackup(
 
     // Restore accessible subscriptions now that owned folders exist so folderId placement resolves cleanly.
     const subVersionPairs: { deckId: string; version: number }[] = [];
+    const newSubscriptions: (typeof subscriptions.$inferInsert)[] = [];
     for (const { deck, existing } of accessibleSubDecks) {
       deckMap.set(deck.id, deck.id);
       accessibleSubDeckIds.add(deck.id);
@@ -1248,16 +1245,13 @@ export async function restorePersonalBackup(
               groupNameFolderMap.get(normalizeFolderTitleKey(gn)) ?? null;
           }
         }
-        await tx
-          .insert(subscriptions)
-          .values({
-            userId,
-            deckId: deck.id,
-            folderId: placementFolderId,
-            seenVersion: latestVersion,
-            dismissedVersion: subBackup?.dismissedVersion ?? 0,
-          })
-          .onConflictDoNothing();
+        newSubscriptions.push({
+          userId,
+          deckId: deck.id,
+          folderId: placementFolderId,
+          seenVersion: latestVersion,
+          dismissedVersion: subBackup?.dismissedVersion ?? 0,
+        });
         existingSubSet.add(deck.id);
         existingSubSeenByDeck.set(deck.id, latestVersion);
         subVersionPairs.push({ deckId: deck.id, version: latestVersion });
@@ -1270,6 +1264,11 @@ export async function restorePersonalBackup(
         skippedDecks += 1;
       }
     }
+    for (let i = 0; i < newSubscriptions.length; i += RESTORE_BATCH_SIZE)
+      await tx
+        .insert(subscriptions)
+        .values(newSubscriptions.slice(i, i + RESTORE_BATCH_SIZE))
+        .onConflictDoNothing();
 
     const subAllowedQuestionIdsByDeck = new Map<string, Set<string>>();
     if (subVersionPairs.length) {
@@ -1282,7 +1281,10 @@ export async function restorePersonalBackup(
         .where(
           or(
             ...subVersionPairs.map((p) =>
-              and(eq(releases.deckId, p.deckId), eq(releases.version, p.version)),
+              and(
+                eq(releases.deckId, p.deckId),
+                eq(releases.version, p.version),
+              ),
             ),
           ),
         );
@@ -1296,7 +1298,10 @@ export async function restorePersonalBackup(
     }
 
     // Convert v1/v2 deckGroups into child folders under their deck (with category subfolders when present).
-    const dedupedGroups = new Map<string, z.infer<typeof deckGroupBackupSchema>>();
+    const dedupedGroups = new Map<
+      string,
+      z.infer<typeof deckGroupBackupSchema>
+    >();
     for (const g of data.deckGroups) {
       dedupedGroups.set(g.id, g);
     }
@@ -1420,6 +1425,7 @@ export async function restorePersonalBackup(
         .map((q) => q.importId)
         .filter((id): id is string => !!id),
     );
+    const pendingImports: (typeof imports.$inferInsert)[] = [];
     for (const imp of data.imports) {
       if (imp.status !== "complete" && !referencedImportIds.has(imp.id)) {
         continue;
@@ -1444,31 +1450,32 @@ export async function restorePersonalBackup(
       importMap.set(imp.id, targetImportId);
       const mappedDeckId =
         imp.deckId && deckMap.has(imp.deckId) ? deckMap.get(imp.deckId)! : null;
+      pendingImports.push({
+        id: targetImportId,
+        userId,
+        deckId:
+          mappedDeckId && validOwnedDeckIds.has(mappedDeckId)
+            ? mappedDeckId
+            : null,
+        raw: imp.raw,
+        inputType: imp.inputType,
+        method: imp.method,
+        sourceName: imp.sourceName,
+        sourceHash: imp.sourceHash,
+        preview: null,
+        commitHash: imp.commitHash,
+        status: imp.status,
+        result: imp.result ?? null,
+        createdAt: safeDate(imp.createdAt),
+      });
+    }
+    for (let i = 0; i < pendingImports.length; i += RESTORE_BATCH_SIZE) {
       const inserted = await tx
         .insert(imports)
-        .values({
-          id: targetImportId,
-          userId,
-          deckId:
-            mappedDeckId && validOwnedDeckIds.has(mappedDeckId)
-              ? mappedDeckId
-              : null,
-          raw: imp.raw,
-          inputType: imp.inputType,
-          method: imp.method,
-          sourceName: imp.sourceName,
-          sourceHash: imp.sourceHash,
-          preview: null,
-          commitHash: imp.commitHash,
-          status: imp.status,
-          result: imp.result ?? null,
-          createdAt: safeDate(imp.createdAt),
-        })
+        .values(pendingImports.slice(i, i + RESTORE_BATCH_SIZE))
         .onConflictDoNothing()
         .returning({ id: imports.id });
-      if (inserted.length) {
-        validImportIds.add(targetImportId);
-      }
+      for (const row of inserted) validImportIds.add(row.id);
     }
 
     // Restore questions (active + trash).
@@ -1519,9 +1526,10 @@ export async function restorePersonalBackup(
       const [inserted] = await tx
         .insert(decks)
         .values({
-          id: existingDeckById.has(subscriptionRecoveryFolderKey) || folder
-            ? crypto.randomUUID()
-            : subscriptionRecoveryFolderKey,
+          id:
+            existingDeckById.has(subscriptionRecoveryFolderKey) || folder
+              ? crypto.randomUUID()
+              : subscriptionRecoveryFolderKey,
           ownerId: userId,
           title,
           visibility: "private",
@@ -1537,9 +1545,7 @@ export async function restorePersonalBackup(
       seenQuestions.add(q.id);
 
       const isSubAccessible =
-        !q.isOwner &&
-        q.deckId !== null &&
-        accessibleSubDeckIds.has(q.deckId);
+        !q.isOwner && q.deckId !== null && accessibleSubDeckIds.has(q.deckId);
       const existing = existingQuestionById.get(q.id);
       let recoverSubscriptionQuestion = false;
 
@@ -1595,7 +1601,8 @@ export async function restorePersonalBackup(
       // Resolve target folder: for v1/v2 backups with groupId, map directly to the migrated subfolder!
       let targetDeckId: string | null = null;
       if (recoverSubscriptionQuestion) {
-        subscriptionRecoveryFolderId ??= await ensureSubscriptionRecoveryFolder();
+        subscriptionRecoveryFolderId ??=
+          await ensureSubscriptionRecoveryFolder();
         targetDeckId = subscriptionRecoveryFolderId;
       } else if (q.groupId && groupMap.has(q.groupId)) {
         const mappedGrp = groupMap.get(q.groupId)!;
@@ -1794,13 +1801,13 @@ export async function restorePersonalBackup(
         .values(pendingAliasPlaceholders.slice(i, i + RESTORE_BATCH_SIZE))
         .onConflictDoNothing();
     }
-    for (const relRow of pendingReleaseRows) {
+    for (let i = 0; i < pendingReleaseRows.length; i += RESTORE_BATCH_SIZE) {
       const inserted = await tx
         .insert(releases)
-        .values(relRow)
+        .values(pendingReleaseRows.slice(i, i + RESTORE_BATCH_SIZE))
         .onConflictDoNothing()
         .returning({ version: releases.version });
-      if (inserted.length) restoredReleases += 1;
+      restoredReleases += inserted.length;
     }
 
     // Merge personal concept folders in topological order (parents before children),
@@ -1863,7 +1870,8 @@ export async function restorePersonalBackup(
         const n = conceptFolderById.get(cur);
         if (!n) break;
         d += 1;
-        cur = n.parentId && conceptFolderById.has(n.parentId) ? n.parentId : null;
+        cur =
+          n.parentId && conceptFolderById.has(n.parentId) ? n.parentId : null;
       }
       return d;
     };
@@ -1909,10 +1917,7 @@ export async function restorePersonalBackup(
       let resolvedParentId: string | null = null;
       if (f.parentId) {
         const mappedParent = conceptFolderMap.get(f.parentId) ?? f.parentId;
-        if (
-          mappedParent !== targetId &&
-          conceptFolderById.has(mappedParent)
-        ) {
+        if (mappedParent !== targetId && conceptFolderById.has(mappedParent)) {
           resolvedParentId = clampConceptParent(mappedParent);
         }
       }
@@ -1999,6 +2004,28 @@ export async function restorePersonalBackup(
     let restoredConcepts = 0;
     let skippedConcepts = 0;
     let userConceptCount = currentUserConcepts.length;
+    const newConcepts: (typeof concepts.$inferInsert)[] = [];
+    const originalConceptIds = new Map<string, string>();
+    const pendingConceptKeys = new Set<string>();
+    async function flushConcepts() {
+      if (!newConcepts.length) return;
+      const inserted = await tx
+        .insert(concepts)
+        .values(newConcepts)
+        .onConflictDoNothing()
+        .returning({ id: concepts.id, normalizedKey: concepts.normalizedKey });
+      for (const row of inserted) {
+        conceptMap.set(originalConceptIds.get(row.id)!, row.id);
+        validUserConceptIds.add(row.id);
+        existingUserConceptByNormKey.set(row.normalizedKey, row.id);
+      }
+      userConceptCount += inserted.length;
+      restoredConcepts += inserted.length;
+      skippedConcepts += newConcepts.length - inserted.length;
+      newConcepts.length = 0;
+      originalConceptIds.clear();
+      pendingConceptKeys.clear();
+    }
 
     for (const c of data.concepts) {
       const term = c.term.trim().slice(0, MAX_CONCEPT_TERM_LENGTH);
@@ -2019,6 +2046,11 @@ export async function restorePersonalBackup(
         continue;
       }
 
+      if (
+        pendingConceptKeys.has(normKey) ||
+        userConceptCount + newConcepts.length >= MAX_CONCEPTS
+      )
+        await flushConcepts();
       const existingSameKeyId = existingUserConceptByNormKey.get(normKey);
       if (existingSameKeyId) {
         conceptMap.set(c.id, existingSameKeyId);
@@ -2067,35 +2099,25 @@ export async function restorePersonalBackup(
           ? mappedSourceQId
           : null;
 
-      const inserted = await tx
-        .insert(concepts)
-        .values({
-          id: targetConceptId,
-          userId,
-          folderId: targetFolderId,
-          term,
-          aliases: normalizeConceptAliases(c.aliases ?? [], term),
-          normalizedKey: normKey,
-          definition,
-          groupName: targetGroupName.slice(0, MAX_CONCEPT_GROUP_LENGTH),
-          color: sanitizeAnnotationColor(c.color),
-          sourceQuestionId: targetSourceQuestionId,
-          createdAt: safeDate(c.createdAt),
-          updatedAt: safeDate(c.updatedAt),
-        })
-        .onConflictDoNothing()
-        .returning({ id: concepts.id });
-
-      if (inserted.length) {
-        conceptMap.set(c.id, targetConceptId);
-        validUserConceptIds.add(targetConceptId);
-        existingUserConceptByNormKey.set(normKey, targetConceptId);
-        userConceptCount += 1;
-        restoredConcepts += 1;
-      } else {
-        skippedConcepts += 1;
-      }
+      newConcepts.push({
+        id: targetConceptId,
+        userId,
+        folderId: targetFolderId,
+        term,
+        aliases: normalizeConceptAliases(c.aliases ?? [], term),
+        normalizedKey: normKey,
+        definition,
+        groupName: targetGroupName.slice(0, MAX_CONCEPT_GROUP_LENGTH),
+        color: sanitizeAnnotationColor(c.color),
+        sourceQuestionId: targetSourceQuestionId,
+        createdAt: safeDate(c.createdAt),
+        updatedAt: safeDate(c.updatedAt),
+      });
+      originalConceptIds.set(targetConceptId, c.id);
+      pendingConceptKeys.add(normKey);
+      if (newConcepts.length >= RESTORE_BATCH_SIZE) await flushConcepts();
     }
+    await flushConcepts();
 
     // Merge personal study cards (never overwrite existing study cards).
     let restoredStudyCards = 0;

@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, or, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { getDb } from "@/db";
 import { conceptFolders, concepts, studyCards } from "@/db/schema";
 import {
@@ -215,9 +215,10 @@ export function toConceptView(
       ? row.folderId
       : null;
   const folder = validFolderId ? folderById?.get(validFolderId) : undefined;
-  const folderPath = validFolderId && folderById
-    ? formatServerConceptFolderPath(folderById, validFolderId)
-    : CONCEPT_ROOT_LABEL;
+  const folderPath =
+    validFolderId && folderById
+      ? formatServerConceptFolderPath(folderById, validFolderId)
+      : CONCEPT_ROOT_LABEL;
   return {
     id: row.id,
     term: row.term,
@@ -251,13 +252,14 @@ export async function loadUserConceptSnapshotInTx(
   tx: DbTx,
   userId: string,
 ): Promise<{ conceptFolders: ConceptFolderView[]; concepts: ConceptView[] }> {
-  const [folderRows, conceptRows] = await Promise.all([
-    tx
-      .select()
-      .from(conceptFolders)
-      .where(eq(conceptFolders.userId, userId)),
-    tx.select().from(concepts).where(eq(concepts.userId, userId)),
-  ]);
+  const folderRows = await tx
+    .select()
+    .from(conceptFolders)
+    .where(eq(conceptFolders.userId, userId));
+  const conceptRows = await tx
+    .select()
+    .from(concepts)
+    .where(eq(concepts.userId, userId));
   const folderById = new Map(folderRows.map((f) => [f.id, f]));
   const rawFolders = folderRows.map(toRawConceptFolderView);
   const rawConcepts = conceptRows.map((c) => toConceptView(c, folderById));
@@ -265,16 +267,15 @@ export async function loadUserConceptSnapshotInTx(
 }
 
 export async function listConceptSnapshot(userId: string) {
-  return (await getDb()).transaction((tx) => loadUserConceptSnapshotInTx(tx, userId));
+  return (await getDb()).transaction((tx) =>
+    loadUserConceptSnapshotInTx(tx, userId),
+  );
 }
 
 export async function listConcepts(userId: string): Promise<ConceptView[]> {
   const db = await getDb();
   const [folderRows, conceptRows] = await Promise.all([
-    db
-      .select()
-      .from(conceptFolders)
-      .where(eq(conceptFolders.userId, userId)),
+    db.select().from(conceptFolders).where(eq(conceptFolders.userId, userId)),
     db.select().from(concepts).where(eq(concepts.userId, userId)),
   ]);
   const folderById = new Map(folderRows.map((f) => [f.id, f]));
@@ -350,11 +351,37 @@ async function resolveFolderTargetInTx(
 }
 
 export function linkedConceptAnnotationFilter(conceptIds: readonly string[]) {
-  return conceptIds.length <= 20
-    ? or(...conceptIds.map(
-        (conceptId) => sql`${studyCards.annotations} @> ${JSON.stringify([{ conceptId }])}::jsonb`,
-      ))
-    : sql`jsonb_array_length(${studyCards.annotations}) > 0`;
+  if (!conceptIds.length) return sql`false`;
+  return sql`${studyCards.annotations} @> any(array[${sql.join(
+    conceptIds.map(
+      (conceptId) => sql`${JSON.stringify([{ conceptId }])}::jsonb`,
+    ),
+    sql`, `,
+  )}])`;
+}
+
+type AnnotationChange = { id: string; annotations: QuestionAnnotation[] };
+
+async function updateAnnotationCardsInTx(
+  tx: DbTx,
+  userId: string,
+  changes: AnnotationChange[],
+  updatedAt: string,
+) {
+  const versions = new Map<string, number>();
+  for (let offset = 0; offset < changes.length; offset += 100) {
+    const batch = JSON.stringify(changes.slice(offset, offset + 100));
+    const { rows } = await tx.execute<{ id: string; version: number }>(sql`
+      update ${studyCards} as card
+      set annotations = changed.annotations, annotations_version = card.annotations_version + 1,
+          updated_at = ${updatedAt}::timestamptz
+      from jsonb_to_recordset(${batch}::jsonb) as changed(id text, annotations jsonb)
+      where card.user_id = ${userId} and card.question_id = changed.id
+      returning card.question_id as id, card.annotations_version as version
+    `);
+    for (const row of rows) versions.set(row.id, row.version);
+  }
+  return versions;
 }
 
 /** Sync linked annotations inside a transaction that holds the user's tree lock. */
@@ -380,7 +407,12 @@ export async function syncLinkedAnnotationsInTx(
       annotations: studyCards.annotations,
     })
     .from(studyCards)
-    .where(and(eq(studyCards.userId, userId), linkedConceptAnnotationFilter([...idSet])))
+    .where(
+      and(
+        eq(studyCards.userId, userId),
+        linkedConceptAnnotationFilter([...idSet]),
+      ),
+    )
     .orderBy(asc(studyCards.questionId))
     .for("update");
 
@@ -389,6 +421,7 @@ export async function syncLinkedAnnotationsInTx(
   const nextComment =
     patch.comment !== undefined ? patch.comment.slice(0, 2000) : undefined;
 
+  const changes: AnnotationChange[] = [];
   for (const card of cards) {
     if (excludeQuestionId && card.questionId === excludeQuestionId) continue;
     const list: QuestionAnnotation[] = Array.isArray(card.annotations)
@@ -412,21 +445,9 @@ export async function syncLinkedAnnotationsInTx(
         updatedAt: nowIso,
       };
     });
-    if (!changed) continue;
-    await tx
-      .update(studyCards)
-      .set({
-        annotations: nextList,
-        annotationsVersion: sql`${studyCards.annotationsVersion} + 1`,
-        updatedAt: now,
-      })
-      .where(
-        and(
-          eq(studyCards.userId, userId),
-          eq(studyCards.questionId, card.questionId),
-        ),
-      );
+    if (changed) changes.push({ id: card.questionId, annotations: nextList });
   }
+  await updateAnnotationCardsInTx(tx, userId, changes, nowIso);
 }
 
 export async function createConcept(
@@ -462,13 +483,14 @@ export async function createConcept(
   const create = async (tx: DbTx) => {
     await lockUserTree(tx, userId);
 
-    const [folderRows, existingRows] = await Promise.all([
-      tx
-        .select()
-        .from(conceptFolders)
-        .where(eq(conceptFolders.userId, userId)),
-      tx.select().from(concepts).where(eq(concepts.userId, userId)),
-    ]);
+    const folderRows = await tx
+      .select()
+      .from(conceptFolders)
+      .where(eq(conceptFolders.userId, userId));
+    const existingRows = await tx
+      .select()
+      .from(concepts)
+      .where(eq(concepts.userId, userId));
     const tree = buildServerConceptFolderTree(folderRows);
 
     const duplicate = existingRows.find(
@@ -522,7 +544,9 @@ export async function createConcept(
         : null,
     };
   };
-  return transaction ? create(transaction) : (await getDb()).transaction(create);
+  return transaction
+    ? create(transaction)
+    : (await getDb()).transaction(create);
 }
 
 export async function editConcept(
@@ -541,13 +565,14 @@ export async function editConcept(
   const edit = async (tx: DbTx) => {
     await lockUserTree(tx, userId);
 
-    const [folderRows, existingRows] = await Promise.all([
-      tx
-        .select()
-        .from(conceptFolders)
-        .where(eq(conceptFolders.userId, userId)),
-      tx.select().from(concepts).where(eq(concepts.userId, userId)),
-    ]);
+    const folderRows = await tx
+      .select()
+      .from(conceptFolders)
+      .where(eq(conceptFolders.userId, userId));
+    const existingRows = await tx
+      .select()
+      .from(concepts)
+      .where(eq(concepts.userId, userId));
     const tree = buildServerConceptFolderTree(folderRows);
 
     const current = existingRows.find((row) => row.id === input.id);
@@ -564,7 +589,8 @@ export async function editConcept(
 
     if (nextNormalizedKey !== current.normalizedKey) {
       const duplicate = existingRows.find(
-        (row) => row.id !== current.id && row.normalizedKey === nextNormalizedKey,
+        (row) =>
+          row.id !== current.id && row.normalizedKey === nextNormalizedKey,
       );
       if (duplicate) {
         throw new AppError(
@@ -623,10 +649,7 @@ export async function editConcept(
       .where(and(eq(concepts.id, current.id), eq(concepts.userId, userId)))
       .returning();
 
-    if (
-      nextDefinition !== current.definition ||
-      nextColor !== current.color
-    ) {
+    if (nextDefinition !== current.definition || nextColor !== current.color) {
       await syncLinkedAnnotationsInTx(tx, userId, current.id, {
         comment: nextDefinition,
         color: nextColor,
@@ -664,7 +687,9 @@ export async function deleteConcept(
 
     return { ok: true as const, id };
   };
-  return transaction ? remove(transaction) : (await getDb()).transaction(remove);
+  return transaction
+    ? remove(transaction)
+    : (await getDb()).transaction(remove);
 }
 
 export async function moveConceptsToFolder(
@@ -945,7 +970,10 @@ export async function editConceptFolder(
         updatedAt,
       })
       .where(
-        and(eq(conceptFolders.id, current.id), eq(conceptFolders.userId, userId)),
+        and(
+          eq(conceptFolders.id, current.id),
+          eq(conceptFolders.userId, userId),
+        ),
       );
 
     if (title !== current.title) {
@@ -1057,7 +1085,14 @@ export async function moveConceptFolder(
             `合并后文件夹层级将超过 ${MAX_FOLDER_DEPTH} 层上限。`,
           );
         }
-        await mergeConceptFolderIntoInTx(tx, userId, tree, folder.id, dup.id, now);
+        await mergeConceptFolderIntoInTx(
+          tx,
+          userId,
+          tree,
+          folder.id,
+          dup.id,
+          now,
+        );
         const snapshot = await loadUserConceptSnapshotInTx(tx, userId);
         return {
           ok: true,
@@ -1087,7 +1122,9 @@ export async function moveConceptFolder(
       await tx
         .update(concepts)
         .set({ groupName: nextTitle, updatedAt: now })
-        .where(and(eq(concepts.userId, userId), eq(concepts.folderId, folder.id)));
+        .where(
+          and(eq(concepts.userId, userId), eq(concepts.folderId, folder.id)),
+        );
       const snapshot = await loadUserConceptSnapshotInTx(tx, userId);
       return {
         ok: true,
@@ -1493,7 +1530,10 @@ export async function dissolveConceptFolder(
         );
         mergedFolders += 1;
       } else if (match && strategy === "keepBoth") {
-        const nextTitle = resolveUniqueSiblingTitle(child.title, usedParentKeys);
+        const nextTitle = resolveUniqueSiblingTitle(
+          child.title,
+          usedParentKeys,
+        );
         usedParentKeys.add(normalizeFolderTitleKey(nextTitle));
         await tx
           .update(conceptFolders)
@@ -1531,7 +1571,10 @@ export async function dissolveConceptFolder(
     await tx
       .delete(conceptFolders)
       .where(
-        and(eq(conceptFolders.id, folder.id), eq(conceptFolders.userId, userId)),
+        and(
+          eq(conceptFolders.id, folder.id),
+          eq(conceptFolders.userId, userId),
+        ),
       );
 
     const snapshot = await loadUserConceptSnapshotInTx(tx, userId);
@@ -1664,7 +1707,10 @@ export async function renameConceptGroup(
         .select({ id: concepts.id })
         .from(concepts)
         .where(
-          and(eq(concepts.userId, userId), eq(concepts.folderId, sourceFolder.id)),
+          and(
+            eq(concepts.userId, userId),
+            eq(concepts.folderId, sourceFolder.id),
+          ),
         );
       updatedCount = directConcepts.length;
 
@@ -1857,13 +1903,14 @@ export async function importConceptsFromAnnotations(
   return db.transaction(async (tx) => {
     await lockUserTree(tx, userId);
 
-    const [folderRows, existingRows] = await Promise.all([
-      tx
-        .select()
-        .from(conceptFolders)
-        .where(eq(conceptFolders.userId, userId)),
-      tx.select().from(concepts).where(eq(concepts.userId, userId)),
-    ]);
+    const folderRows = await tx
+      .select()
+      .from(conceptFolders)
+      .where(eq(conceptFolders.userId, userId));
+    const existingRows = await tx
+      .select()
+      .from(concepts)
+      .where(eq(concepts.userId, userId));
     const tree = buildServerConceptFolderTree(folderRows);
     const conceptPool: ConceptView[] = existingRows.map((row) =>
       toConceptView(row, tree.byId),
@@ -1912,14 +1959,10 @@ export async function importConceptsFromAnnotations(
       .orderBy(asc(studyCards.questionId))
       .for("update");
 
-    let created = 0;
     let linked = 0;
+    const pendingConcepts: (typeof concepts.$inferSelect)[] = [];
     const createdConcepts: ConceptView[] = [];
-    const updatedCards: {
-      questionId: string;
-      annotations: QuestionAnnotation[];
-      version: number;
-    }[] = [];
+    const cardChanges: AnnotationChange[] = [];
     const now = new Date();
     const nowIso = now.toISOString();
 
@@ -1987,9 +2030,7 @@ export async function importConceptsFromAnnotations(
         }
 
         const target = await ensureTarget();
-        const [inserted] = await tx
-          .insert(concepts)
-          .values({
+        const row = {
             id: crypto.randomUUID(),
             userId,
             folderId: target.folderId,
@@ -2002,14 +2043,13 @@ export async function importConceptsFromAnnotations(
             sourceQuestionId: card.questionId,
             createdAt: now,
             updatedAt: now,
-          })
-          .returning();
+        } satisfies typeof concepts.$inferSelect;
+        pendingConcepts.push(row);
 
-        const view = toConceptView(inserted, tree.byId);
+        const view = toConceptView(row, tree.byId);
         conceptPool.push(view);
         validConceptIds.add(view.id);
         createdConcepts.push(view);
-        created += 1;
         linked += 1;
         cardChanged = true;
         nextList.push({
@@ -2019,33 +2059,20 @@ export async function importConceptsFromAnnotations(
         });
       }
 
-      if (cardChanged) {
-        const [updatedCard] = await tx
-          .update(studyCards)
-          .set({
-            annotations: nextList,
-            annotationsVersion: sql`${studyCards.annotationsVersion} + 1`,
-            updatedAt: now,
-          })
-          .where(
-            and(
-              eq(studyCards.userId, userId),
-              eq(studyCards.questionId, card.questionId),
-            ),
-          )
-          .returning({ annotationsVersion: studyCards.annotationsVersion });
-        updatedCards.push({
-          questionId: card.questionId,
-          annotations: nextList,
-          version: updatedCard.annotationsVersion,
-        });
-      }
+      if (cardChanged) cardChanges.push({ id: card.questionId, annotations: nextList });
     }
 
+    for (let offset = 0; offset < pendingConcepts.length; offset += 100) {
+      await tx.insert(concepts).values(pendingConcepts.slice(offset, offset + 100));
+    }
+    const versions = await updateAnnotationCardsInTx(tx, userId, cardChanges, nowIso);
+    const updatedCards = cardChanges.map(({ id, annotations }) => ({
+      questionId: id, annotations, version: versions.get(id)!,
+    }));
     const snapshot = await loadUserConceptSnapshotInTx(tx, userId);
     return {
       ok: true,
-      created,
+      created: createdConcepts.length,
       linked,
       concepts: createdConcepts,
       conceptFolders: snapshot.conceptFolders,
@@ -2083,13 +2110,14 @@ export async function upsertConceptFromAnnotationInTx(
   const normalizedKey = normalizeConceptKey(term);
   if (!normalizedKey) return { concept: null, folder: null };
 
-  const [folderRows, existingRows] = await Promise.all([
-    tx
-      .select()
-      .from(conceptFolders)
-      .where(eq(conceptFolders.userId, userId)),
-    tx.select().from(concepts).where(eq(concepts.userId, userId)),
-  ]);
+  const folderRows = await tx
+    .select()
+    .from(conceptFolders)
+    .where(eq(conceptFolders.userId, userId));
+  const existingRows = await tx
+    .select()
+    .from(concepts)
+    .where(eq(concepts.userId, userId));
   const tree = buildServerConceptFolderTree(folderRows);
   const views = existingRows.map((row) => toConceptView(row, tree.byId));
   const matched = findMatchingConcept(views, term);
@@ -2214,16 +2242,14 @@ export async function syncConceptFromAnnotationEditInTx(
     color?: QuestionAnnotationColor;
   },
 ): Promise<ConceptView | null> {
-  const [folderRows, existingRows] = await Promise.all([
-    tx
-      .select()
-      .from(conceptFolders)
-      .where(eq(conceptFolders.userId, userId)),
-    tx
-      .select()
-      .from(concepts)
-      .where(and(eq(concepts.id, input.conceptId), eq(concepts.userId, userId))),
-  ]);
+  const folderRows = await tx
+    .select()
+    .from(conceptFolders)
+    .where(eq(conceptFolders.userId, userId));
+  const existingRows = await tx
+    .select()
+    .from(concepts)
+    .where(and(eq(concepts.id, input.conceptId), eq(concepts.userId, userId)));
   const existing = existingRows[0];
   if (!existing) return null;
 

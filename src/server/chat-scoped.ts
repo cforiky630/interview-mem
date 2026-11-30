@@ -325,7 +325,7 @@ export async function handleScopedChat(
                 targetDeckId,
                 name,
                 args,
-                getCachedPool(),
+                getCachedPool,
                 conceptFolderId,
               );
             }),

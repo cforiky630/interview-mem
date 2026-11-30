@@ -119,3 +119,10 @@ docker compose -f compose.yaml -f compose.build.yaml up -d --build --wait
 - 外部托管 PostgreSQL / Redis 可分别改用 `DATABASE_URL` / `REDIS_URL`；TLS/CA 按服务商配置，不关闭证书校验。
 - 已提供 Cloudflare Turnstile 人机验证与基于 Resend 的邮箱验证码（模式 A）；若需高并发扩展，按需调大 `PGPOOL_MAX` 与 PostgreSQL `max_connections`。
 - Linux 镜像及 PostgreSQL 由 CI 运行验证；目标服务器的域名、HTTPS、Cloudflare IP 限制、网络与数据迁移仍需部署时验收。
+
+## 工作区性能验收
+
+- 先用同一测试账号和题库，在当前镜像记录首屏、打开收藏页、收藏、笔记和题目保存。分别从浏览器直连源站和公网入口采集冷、热样本，记录 P50/P95、响应体积和请求数。浏览器的 `Server-Timing` 会显示鉴权、应用、工作区读取和 JSON 编码时间。Nginx 的 `shiyi-timing.log` 记录代理和上游耗时，不记录查询字符串或 Cookie。
+- 在 PostgreSQL 副本应用 0020 到 0023，核对发布摘要、稳定题目 ID、历史时区和复习日计数，并记录迁移耗时。生产备份后，先用固定了新镜像的 `docker compose run --rm --no-deps app node deploy/migrate.mjs` 单独运行迁移。0020 会重写题目表并回填发布摘要，按副本实测耗时安排维护窗口。生产核对通过后再启动新应用，切换页面读取。
+- 部署后重复基线测试，并在副本上对慢查询运行 `EXPLAIN (ANALYZE, BUFFERS)`，检查连接池与锁等待。若入口耗时仍占主要差值，用带固定域名的命名隧道并行验证，仅缓存带指纹静态资产。
+- 性能契约可用 `node --import tsx --test tests/workspace-performance.test.ts` 验证。设置 `SHIYI_TEST_POSTGRES=1` 并指向独立空 PostgreSQL 测试库即可用同一套测试覆盖原生引擎。回滚时恢复原镜像以切回旧读取路径。保留 0020 到 0023 迁移和触发器，使回滚期间的写入继续更新派生数据和变更日志。再次切换前用业务记录核对投影，并通过新首屏快照获取游标。

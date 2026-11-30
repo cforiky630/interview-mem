@@ -9,9 +9,10 @@ import {
   authorSubscriptions,
   decks,
   releases,
+  releaseSummaryFields,
   subscriptions,
   user as users,
-  type PublishedQuestion,
+  type PublishedQuestionSummary,
 } from "@/db/schema";
 import type {
   CatalogAuthorView,
@@ -27,17 +28,13 @@ import { normalizeReleaseGroups } from "@/lib/subscriptions";
 const authorQuerySchema = z.string().trim().min(1).max(128);
 
 function topTagsFromQuestions(
-  qs: readonly PublishedQuestion[],
+  qs: readonly PublishedQuestionSummary[],
   limit = 5,
 ): string[] {
   const counts = new Map<string, number>();
   for (const q of qs) {
     if (!q || typeof q !== "object" || q.archived) continue;
-    const answer = typeof q.answer === "string" ? q.answer : "";
-    const noteTags =
-      answer.startsWith("---") || answer.startsWith("\uFEFF---")
-        ? markdownDocument(answer).tags
-        : [];
+    const noteTags = q.frontmatter ? markdownDocument(q.frontmatter).tags : [];
     const baseTags = Array.isArray(q.tags) ? q.tags : [];
     for (const tag of mergeQuestionTags(baseTags, noteTags)) {
       counts.set(tag, (counts.get(tag) ?? 0) + 1);
@@ -52,7 +49,16 @@ function topTagsFromQuestions(
 type RawCatalogRow = {
   deck: typeof decks.$inferSelect;
   ownerName: string;
-  release: typeof releases.$inferSelect;
+  release: {
+    deckId: string;
+    version: number;
+    title: string;
+    description: string;
+    summary: string;
+    groups: typeof releases.$inferSelect.groups;
+    questions: PublishedQuestionSummary[];
+    createdAt: Date;
+  };
 };
 
 function toCatalogDeck(
@@ -108,7 +114,7 @@ export const GET = route(async (request, user) => {
       .select({
         deck: decks,
         ownerName: users.name,
-        release: releases,
+        release: releaseSummaryFields,
       })
       .from(decks)
       .innerJoin(
@@ -198,7 +204,7 @@ export const GET = route(async (request, user) => {
       const sameAuthorSubs = await db
         .select({
           deckId: decks.id,
-          release: releases,
+          release: releaseSummaryFields,
         })
         .from(subscriptions)
         .innerJoin(decks, eq(subscriptions.deckId, decks.id))
@@ -294,7 +300,7 @@ export const GET = route(async (request, user) => {
         title: q.title,
         groupId: q.groupId && groupOrder.has(q.groupId) ? q.groupId : null,
         tags: q.tags.slice(0, 4),
-        hasAnswer: Boolean(q.answer.trim()),
+        hasAnswer: q.hasAnswer,
       })),
       totalQuestions: activeQuestions.length,
       overlaps,
@@ -308,7 +314,7 @@ export const GET = route(async (request, user) => {
     .select({
       deck: decks,
       ownerName: users.name,
-      release: releases,
+      release: releaseSummaryFields,
     })
     .from(decks)
     .innerJoin(
@@ -348,7 +354,7 @@ export const GET = route(async (request, user) => {
         .select({
           deck: decks,
           ownerName: users.name,
-          release: releases,
+          release: releaseSummaryFields,
         })
         .from(decks)
         .innerJoin(

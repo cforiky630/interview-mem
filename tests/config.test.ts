@@ -97,3 +97,16 @@ test("deployment: nginx allows 20 MiB backup restores while keeping 1m default l
   const sizeMatch = restoreBlock[1].match(/client_max_body_size\s+(\d+)m;/i);
   assert.ok(sizeMatch && Number(sizeMatch[1]) >= 20);
 });
+
+test("deployment: auth-specific nginx throttling takes precedence over the API fallback", async () => {
+  const { readFile } = await import("node:fs/promises");
+  for (const path of ["deploy/nginx.conf", "deploy/nginx-tunnel.conf"]) {
+    const config = await readFile(path, "utf8");
+    assert.match(
+      config,
+      /location ~ \^\/api\/auth\/[^\n]+\{\s*limit_req zone=auth_tight/,
+    );
+    assert.match(config, /location \/api\/\s*\{\s*limit_req zone=api_general/);
+    assert.doesNotMatch(config, /location\s+\^~\s+\/api\/\s*\{/);
+  }
+});

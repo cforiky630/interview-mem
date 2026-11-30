@@ -112,6 +112,7 @@ export const POST = route(async (request, user) => {
     return withWorkspaceEtag(
       user.id,
       NextResponse.json({ ok: true, theme: data.theme }),
+      request,
     );
   }
   await ensureWorkspace(user.id);
@@ -245,5 +246,5 @@ export const POST = route(async (request, user) => {
     }
     return NextResponse.json({ ok: true });
   }
-  return withWorkspaceEtag(user.id, NextResponse.json({ ok: true }));
+  return withWorkspaceEtag(user.id, NextResponse.json({ ok: true }), request);
 }, true);

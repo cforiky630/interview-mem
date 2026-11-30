@@ -884,7 +884,7 @@ export function QuestionReader({
             ? question.revision
             : editDraft.baseRevision,
           title: trimmedTitle,
-          answer: question.answer,
+          ...(question.detailLoaded === undefined ? { answer: question.answer } : {}),
           tags: question.tags,
           major: false,
         });

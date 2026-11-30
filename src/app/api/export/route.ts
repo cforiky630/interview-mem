@@ -5,16 +5,30 @@ import { ensureWorkspace, getWorkspace } from "@/server/workspace";
 import { getDb, type Database } from "@/db";
 import {
   conversations,
+  decks,
   messages,
   imports,
   preferences,
   releases,
+  releaseSnapshotFields,
   reviewEvents,
+  questionMarkdownFields,
   questions,
   studyCards,
   subscriptions,
 } from "@/db/schema";
-import { and, eq, gt, inArray, isNull, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  eq,
+  exists,
+  getTableColumns,
+  gt,
+  inArray,
+  isNull,
+  or,
+  sql,
+} from "drizzle-orm";
 import {
   cleanupExpiredQuestions,
   cleanupOrphanedImportPreviews,
@@ -22,72 +36,114 @@ import {
 import { TRASH_RETENTION_MS, questionExpiresAt } from "@/lib/question-trash";
 export const runtime = "nodejs";
 async function collectBackup(user: Identity, db: Pick<Database, "select">) {
+  const prefRows = await db
+    .select()
+    .from(preferences)
+    .where(eq(preferences.userId, user.id));
+  const studyCardRows = await db
+    .select({
+      ...getTableColumns(studyCards),
+      note: sql<string>`to_json(${studyCards.note})`,
+    })
+    .from(studyCards)
+    .where(eq(studyCards.userId, user.id));
+  const ownedDecks = await db
+    .select()
+    .from(decks)
+    .where(and(eq(decks.ownerId, user.id), isNull(decks.deletedAt)))
+    .orderBy(decks.createdAt);
+  const ownedDeckIds = ownedDecks.map((deck) => deck.id);
+  const ownReleases = ownedDeckIds.length
+    ? await db
+        .select(releaseSnapshotFields)
+        .from(releases)
+        .where(inArray(releases.deckId, ownedDeckIds))
+    : [];
+  const { raw, ...importFields } = getTableColumns(imports);
+  const { hasAnswer, answerDigest, ...storedQuestionColumns } =
+    getTableColumns(questions);
+  const storedQuestionFields = {
+    ...storedQuestionColumns,
+    ...questionMarkdownFields,
+  };
+  const ownedQuestions = await db
+    .select(storedQuestionFields)
+    .from(questions)
+    .where(
+      and(
+        eq(questions.ownerId, user.id),
+        isNull(questions.deletedAt),
+        isNull(questions.purgedAt),
+      ),
+    )
+    .orderBy(asc(questions.createdAt), asc(questions.id));
   const workspace = await getWorkspace(user, {
-    includeReviewAnswers: false,
+    includeOverview: false,
     reader: db,
+    backupRows: {
+      preferences: prefRows,
+      studyCards: studyCardRows,
+      ownedDecks,
+      ownedQuestions,
+      ownedReleases: ownReleases,
+    },
   });
-  const ownedDeckIds = workspace.decks
-    .filter((d) => d.isOwner)
-    .map((d) => d.id);
-  const [
-    threads,
-    rawImports,
-    logs,
-    sourceRows,
-    prefRows,
-    ownReleases,
-    subRows,
-    trashRows,
-    studyCardRows,
-  ] = await Promise.all([
-    db.select().from(conversations).where(eq(conversations.userId, user.id)),
-    db
-      .select({
-        record: imports,
-        rawJson: sql<string>`to_json(${imports.raw})::text`,
-      })
-      .from(imports)
-      .where(eq(imports.userId, user.id)),
-    db.select().from(reviewEvents).where(eq(reviewEvents.userId, user.id)),
-    db
-      .select({
-        id: questions.id,
-        sourceText: questions.sourceText,
-        importId: questions.importId,
-      })
-      .from(questions)
-      .where(
-        and(
-          eq(questions.ownerId, user.id),
-          isNull(questions.deletedAt),
-          isNull(questions.purgedAt),
+  const cutoff = new Date(Date.now() - TRASH_RETENTION_MS);
+  const threads = await db
+    .select()
+    .from(conversations)
+    .where(eq(conversations.userId, user.id));
+  const rawImports = await db
+    .select({
+      record: importFields,
+      rawJson: sql<string>`to_json(${imports.raw})::text`,
+    })
+    .from(imports)
+    .where(
+      and(
+        eq(imports.userId, user.id),
+        or(
+          eq(imports.status, "complete"),
+          exists(
+            db
+              .select({ id: questions.id })
+              .from(questions)
+              .where(
+                and(
+                  eq(questions.ownerId, user.id),
+                  eq(questions.importId, imports.id),
+                  isNull(questions.purgedAt),
+                  or(
+                    isNull(questions.deletedAt),
+                    gt(questions.deletedAt, cutoff),
+                  ),
+                ),
+              ),
+          ),
         ),
       ),
-    db.select().from(preferences).where(eq(preferences.userId, user.id)),
-    ownedDeckIds.length
-      ? db.select().from(releases).where(inArray(releases.deckId, ownedDeckIds))
-      : Promise.resolve([]),
-    db.select().from(subscriptions).where(eq(subscriptions.userId, user.id)),
-    db
-      .select()
-      .from(questions)
-      .where(
-        and(
-          eq(questions.ownerId, user.id),
-          gt(questions.deletedAt, new Date(Date.now() - TRASH_RETENTION_MS)),
-          isNull(questions.purgedAt),
-        ),
+    );
+  const logs = await db
+    .select()
+    .from(reviewEvents)
+    .where(eq(reviewEvents.userId, user.id));
+  const subRows = await db
+    .select()
+    .from(subscriptions)
+    .where(eq(subscriptions.userId, user.id));
+  const trashRows = await db
+    .select(storedQuestionFields)
+    .from(questions)
+    .where(
+      and(
+        eq(questions.ownerId, user.id),
+        gt(questions.deletedAt, cutoff),
+        isNull(questions.purgedAt),
       ),
-    db.select().from(studyCards).where(eq(studyCards.userId, user.id)),
-  ]);
-  const sourceMap = new Map(
-    sourceRows.map((row) => [
-      row.id,
-      { sourceText: row.sourceText, importId: row.importId },
-    ]),
-  );
+    );
+  const sourceMap = new Map(ownedQuestions.map((row) => [row.id, row]));
   const referencedImportIds = new Set<string>();
-  for (const row of sourceRows) {
+  for (const row of ownedQuestions) {
     if (row.importId) referencedImportIds.add(row.importId);
   }
   for (const row of trashRows) {

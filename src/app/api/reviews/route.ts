@@ -7,6 +7,7 @@ import { body, route } from "@/server/api";
 import { accessibleQuestion, withWorkspaceEtag } from "@/server/workspace";
 import { reviewInsight, schedule } from "@/server/scheduler";
 import { AppError } from "@/server/errors";
+import { questionIdSchema } from "@/server/resource-ids";
 import { MAX_REVIEW_ANSWER_LENGTH } from "@/lib/review-queue";
 import type { StoredCard } from "@/lib/types";
 
@@ -24,7 +25,7 @@ export const GET = route(async (request, user) => {
     if (!event) throw new AppError(404, "找不到这条回顾记录。");
     return NextResponse.json(event);
   }
-  const id = z.string().uuid().parse(params.get("questionId"));
+  const id = questionIdSchema.parse(params.get("questionId"));
   await accessibleQuestion(user.id, id);
   const db = await getDb();
   const [study] = await db
@@ -36,7 +37,7 @@ export const GET = route(async (request, user) => {
   );
 });
 const schema = z.object({
-  questionId: z.string().uuid(),
+  questionId: questionIdSchema,
   eventId: z.string().uuid(),
   expectedVersion: z.number().int().nonnegative(),
   questionRevision: z.number().int().positive(),
@@ -169,5 +170,5 @@ export const POST = route(async (request, user) => {
     };
   });
   const response = NextResponse.json(result);
-  return result.duplicate ? response : withWorkspaceEtag(user.id, response);
+  return result.duplicate ? response : withWorkspaceEtag(user.id, response, request);
 }, true);

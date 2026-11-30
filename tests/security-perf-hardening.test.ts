@@ -304,7 +304,7 @@ test("0019 migration applies cleanly on fresh DB and upgrades cleanly from 0018"
   assert.ok(files.includes("0019_security_perf_indexes.sql"));
 
   for (const file of files) {
-    if (file === "0019_security_perf_indexes.sql") continue;
+    if (file >= "0019_") break;
     const raw = await readFile(path.join(drizzleDir, file), "utf8");
     for (const stmt of raw.split("--> statement-breakpoint")) {
       if (stmt.trim()) await upgrade.exec(stmt);

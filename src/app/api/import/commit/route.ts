@@ -12,6 +12,7 @@ export const POST = route(
           await body(request, commitRequestSchema, 1_000_000),
         ),
       ),
+      request,
     ),
   true,
 );

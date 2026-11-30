@@ -129,7 +129,13 @@ export function route(
   return async (request: Request) => {
     try {
       if (mutate) checkOrigin(request);
-      return privateResponse(await handler(request, await identity(request)));
+      const start = performance.now();
+      const user = await identity(request);
+      const authenticated = performance.now();
+      const response = await handler(request, user);
+      response.headers.append("Server-Timing",
+        `auth;dur=${(authenticated - start).toFixed(1)}, app;dur=${(performance.now() - authenticated).toFixed(1)}`);
+      return privateResponse(response);
     } catch (error) {
       return privateResponse(failure(error));
     }

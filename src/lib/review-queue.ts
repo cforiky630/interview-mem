@@ -17,10 +17,14 @@ export function isInQuestionScope(
   );
 }
 
+export function hasQuestionAnswer(q: Pick<QuestionView, "answer" | "hasAnswer">) {
+  return q.hasAnswer ?? q.answer.trim().length > 0;
+}
+
 export function isQuestionReviewable(
-  q: Pick<QuestionView, "archived" | "answer">,
+  q: Pick<QuestionView, "archived" | "answer" | "hasAnswer">,
 ): boolean {
-  return !q.archived && q.answer.trim().length > 0;
+  return !q.archived && hasQuestionAnswer(q);
 }
 
 export function isQuestionMajorRevisionDue(

@@ -27,7 +27,7 @@ export const GET = route(async (request, user) => {
   });
 });
 export const POST = route(
-  async (_request, user) =>
-    withWorkspaceEtag(user.id, NextResponse.json(await seedSamples(user.id))),
+  async (request, user) =>
+    withWorkspaceEtag(user.id, NextResponse.json(await seedSamples(user.id)), request),
   true,
 );

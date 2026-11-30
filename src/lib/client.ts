@@ -21,6 +21,8 @@ type ApiOptions = {
   signal?: AbortSignal;
   method?: "GET" | "POST" | "DELETE";
   keepalive?: boolean;
+  workspaceCursor?: string;
+  workspaceSync?: boolean;
 };
 
 export function api(
@@ -51,6 +53,8 @@ export async function api<T>(
               : "application/json",
           }),
       ...(options.userId ? { "X-Workspace-User": options.userId } : {}),
+      ...(options.workspaceCursor ? { "X-Workspace-Cursor": options.workspaceCursor } : {}),
+      ...(options.workspaceSync ? { "X-Workspace-Sync": "2" } : {}),
     },
     body: file ?? (data === undefined ? undefined : JSON.stringify(data)),
     cache: "no-store",

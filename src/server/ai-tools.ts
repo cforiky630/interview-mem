@@ -687,7 +687,7 @@ export async function executeWorkspaceTool(
   deckId: string | null,
   name: string,
   rawArgs: string,
-  cachedPool?: Promise<ScopedPool>,
+  cachedPool?: Promise<ScopedPool> | (() => Promise<ScopedPool>),
   conceptFolderId?: string | null,
 ): Promise<{
   output: unknown;
@@ -802,7 +802,10 @@ export async function executeWorkspaceTool(
     }
   }
 
-  const getPool = () => cachedPool ?? loadScopedPool(userId, scope, deckId);
+  const getPool = () =>
+    typeof cachedPool === "function"
+      ? cachedPool()
+      : cachedPool ?? loadScopedPool(userId, scope, deckId);
 
   const offset = typeof args.offset === "number" && Number.isSafeInteger(args.offset)
     ? Math.max(0, args.offset)

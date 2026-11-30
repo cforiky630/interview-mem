@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gt, inArray, isNull, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, gte, inArray, isNull, sql } from "drizzle-orm";
 import { createHash } from "node:crypto";
 import { getDb, type Database } from "@/db";
 import {
@@ -6,11 +6,15 @@ import {
   conceptFolders,
   concepts,
   decks,
+  questionMarkdownFields,
   questions,
   releases,
+  releaseSnapshotFields,
+  releaseSummaryFields,
   subscriptions,
   studyCards,
   reviewEvents,
+  reviewDayCounts,
   credentials,
   preferences,
   user as users,
@@ -27,6 +31,8 @@ import type {
   PendingDeckUpdate,
   QuestionView,
   StoredCard,
+  WorkspaceCardPatch,
+  WorkspaceReviewOverview,
   Workspace,
 } from "@/lib/types";
 import {
@@ -39,10 +45,10 @@ import {
   normalizeReleaseGroups,
 } from "@/lib/subscriptions";
 import { ROOT_FOLDER_LABEL } from "@/lib/folders";
-import { isQuestionDue } from "@/lib/review-queue";
+import { hasQuestionAnswer, isQuestionDue } from "@/lib/review-queue";
 import { dateKey } from "@/lib/utils";
 import { AppError } from "./errors";
-import { contentHash } from "./crypto";
+import { compactContentHash, contentHash } from "./crypto";
 import {
   buildServerFolderTree,
   collectOwnedSubtreeIds,
@@ -98,9 +104,10 @@ export async function bumpWorkspaceVersion(
 export async function withWorkspaceEtag(
   userId: string,
   response: Response,
-  executor?: Pick<Database, "update">,
+  request?: Request,
 ): Promise<Response> {
-  const db = executor ?? (await getDb());
+  if (request?.headers.get("X-Workspace-Sync") === "2") return response;
+  const db = await getDb();
   await bumpWorkspaceVersion(db, userId);
   const etag = await getWorkspaceEtag(userId);
   response.headers.set("X-Workspace-ETag", etag);
@@ -213,7 +220,8 @@ export function buildOwnedPublishSubtree<
     if (!node) continue;
     groups.push({
       id: node.id,
-      parentId: node.parentId === rootFolder.id ? null : (node.parentId ?? null),
+      parentId:
+        node.parentId === rootFolder.id ? null : (node.parentId ?? null),
       title: node.title,
       category: "",
       description: node.description,
@@ -251,10 +259,19 @@ export async function ownedDeck(userId: string, deckId: string) {
 export async function accessibleQuestion(
   userId: string,
   questionId: string,
-): Promise<PublishedQuestion & { isOwner: boolean }> {
-  const db = await getDb();
+  reader?: Pick<Database, "select">,
+): Promise<PublishedQuestion & { isOwner: boolean; releaseVersion?: number }> {
+  const db = reader ?? (await getDb());
   const [row] = await db
-    .select()
+    .select({
+      ...ownedQuestionFields(false),
+      ownerId: questions.ownerId,
+      deletedAt: questions.deletedAt,
+      purgedAt: questions.purgedAt,
+      answer: sql<string>`case when ${questions.ownerId} = ${userId}
+        and ${questions.deletedAt} is null and ${questions.purgedAt} is null
+        then ${questionMarkdownFields.answer} else to_json(''::text) end`,
+    })
     .from(questions)
     .where(eq(questions.id, questionId));
   if (!row) throw new AppError(404, "题目不存在或无权访问。");
@@ -267,6 +284,7 @@ export async function accessibleQuestion(
   // Subscribers stay pinned to their accepted release version (`subscriptions.seenVersion`) until opting into updates.
   const snapshots = await db
     .select({
+      releaseVersion: releases.version,
       question: sql<PublishedQuestion | null>`jsonb_path_query_first(${releases.questions}, '$[*] ? (@.id == $qid)', jsonb_build_object('qid', ${questionId}::text))`,
     })
     .from(subscriptions)
@@ -281,14 +299,14 @@ export async function accessibleQuestion(
     .where(
       and(
         eq(subscriptions.userId, userId),
-        sql`${releases.questions} @> ${JSON.stringify([{ id: questionId }])}::jsonb`,
+        sql`${releases.questionSummaries} @> ${JSON.stringify([{ id: questionId }])}::jsonb`,
       ),
     )
     .orderBy(releases.deckId)
     .limit(1);
   const question = snapshots[0]?.question;
   if (!question) throw new AppError(404, "这道题尚未发布或无权访问。");
-  return { ...question, isOwner: false };
+  return { ...question, isOwner: false, releaseVersion: snapshots[0].releaseVersion };
 }
 
 export async function getWorkspaceEtag(
@@ -301,6 +319,7 @@ export async function getWorkspaceEtag(
       db
         .select({
           workspaceVersion: preferences.workspaceVersion,
+          changes: sql<string>`(select count(*)::text || ':' || coalesce(max(transaction_id)::text, '') from workspace_changes where user_id = ${userId})`,
           dailyGoal: preferences.dailyGoal,
           dailyNewLimit: preferences.dailyNewLimit,
           theme: preferences.theme,
@@ -387,17 +406,19 @@ export async function getWorkspaceEtag(
     followedPublicSig,
     dueRow ?? null,
   ]);
-  const hash = createHash("sha256").update(fingerprint).digest("hex").slice(0, 24);
+  const hash = createHash("sha256")
+    .update(fingerprint)
+    .digest("hex")
+    .slice(0, 24);
   return `W/"${hash}"`;
 }
 
-function formatSubGroupPath(
+export function formatSubGroupPath(
   rootTitle: string,
-  releaseGroups: readonly DeckGroupView[],
+  map: ReadonlyMap<string, DeckGroupView>,
   groupId: string | null | undefined,
 ): string {
-  if (!groupId || !releaseGroups.length) return rootTitle;
-  const map = new Map(releaseGroups.map((g) => [g.id, g]));
+  if (!groupId || !map.size) return rootTitle;
   const segs: string[] = [];
   const visited = new Set<string>();
   let cursor: string | null = groupId;
@@ -408,14 +429,349 @@ function formatSubGroupPath(
     segs.push(node.title);
     cursor = node.parentId && map.has(node.parentId) ? node.parentId : null;
   }
-  return segs.length ? `${rootTitle} / ${segs.reverse().join(" / ")}` : rootTitle;
+  return segs.length
+    ? `${rootTitle} / ${segs.reverse().join(" / ")}`
+    : rootTitle;
+}
+
+function studyStateFields(compact: boolean) {
+  return {
+    questionId: studyCards.questionId,
+    favorite: studyCards.favorite,
+    note: compact
+      ? sql<string>`''::text`
+      : sql<string>`to_json(${studyCards.note})`,
+    noteLength: compact
+      ? sql<number>`length(shiyi_trim(${studyCards.note}))`
+      : sql<null>`null`,
+    noteVersion: studyCards.noteVersion,
+    annotations: compact
+      ? sql<typeof studyCards.$inferSelect.annotations>`'[]'::jsonb`
+      : studyCards.annotations,
+    annotationCount: compact
+      ? sql<number>`jsonb_array_length(${studyCards.annotations})`
+      : sql<null>`null`,
+    annotationsVersion: studyCards.annotationsVersion,
+    version: studyCards.version,
+    reviewedRevision: studyCards.reviewedRevision,
+    fsrs: compact
+      ? sql<typeof studyCards.$inferSelect.fsrs>`${studyCards.fsrs} - 'raw'`
+      : studyCards.fsrs,
+  };
+}
+
+type StudyState = Omit<
+  typeof studyCards.$inferSelect,
+  "userId" | "updatedAt"
+> & {
+  noteLength: number | null;
+  annotationCount: number | null;
+};
+
+function questionStudyState(state: StudyState | undefined, compact: boolean) {
+  return {
+    note: state?.note ?? "",
+    noteVersion: state?.noteVersion ?? 0,
+    annotations: Array.isArray(state?.annotations) ? state.annotations : [],
+    annotationsVersion: state?.annotationsVersion ?? 0,
+    favorite: state?.favorite ?? false,
+    fsrs: (state?.fsrs as StoredCard | null) ?? null,
+    studyVersion: state?.version ?? 0,
+    reviewedRevision: state?.reviewedRevision ?? 0,
+    ...(compact && state?.noteLength ? { noteLength: state.noteLength } : {}),
+    ...(compact && state?.annotationCount
+      ? { annotationCount: state.annotationCount }
+      : {}),
+  };
+}
+
+export async function readWorkspaceCardPatches(
+  db: Pick<Database, "select">,
+  userId: string,
+  ids: string[],
+): Promise<WorkspaceCardPatch[]> {
+  if (!ids.length) return [];
+  const rows = await db
+    .select(studyStateFields(true))
+    .from(studyCards)
+    .where(
+      and(eq(studyCards.userId, userId), inArray(studyCards.questionId, ids)),
+    );
+  const byQuestion = new Map(rows.map((row) => [row.questionId, row]));
+  return ids.map((id) => {
+    const { note, annotations, ...fields } = questionStudyState(
+      byQuestion.get(id),
+      true,
+    );
+    return { id, ...fields };
+  });
+}
+
+export async function readQuestionDetail(
+  userId: string,
+  id: string,
+  db: Pick<Database, "select">,
+) {
+  const question = await accessibleQuestion(userId, id, db);
+  const [state] = await db
+    .select(studyStateFields(false))
+    .from(studyCards)
+    .where(and(eq(studyCards.userId, userId), eq(studyCards.questionId, id)));
+  return { ...question, ...questionStudyState(state, false) };
+}
+
+async function readBatch<const T extends readonly unknown[]>(
+  serial: boolean,
+  queries: T,
+): Promise<{ -readonly [K in keyof T]: Awaited<T[K]> }> {
+  if (!serial) return Promise.all(queries);
+  const rows: unknown[] = [];
+  for (const query of queries) rows.push(await query);
+  return rows as { -readonly [K in keyof T]: Awaited<T[K]> };
+}
+
+function ownedQuestionFields(compact: boolean) {
+  return {
+    id: questions.id,
+    deckId: questions.deckId,
+    position: questions.position,
+    parentId: questions.parentId,
+    title: questions.title,
+    answer: compact ? sql<string>`''::text` : questionMarkdownFields.answer,
+    hasAnswer: compact ? questions.hasAnswer : sql<null>`null`,
+    answerDigest: compact ? questions.answerDigest : sql<null>`null`,
+    contentHash: questions.contentHash,
+    tags: questions.tags,
+    revision: questions.revision,
+    majorRevision: questions.majorRevision,
+    needsEditing: questions.needsEditing,
+    archived: questions.archived,
+    createdAt: questions.createdAt,
+    updatedAt: questions.updatedAt,
+    validation: compact ? sql<null>`null` : questions.validation,
+  };
+}
+
+function recentReviewFields(includeAnswers: boolean) {
+  return {
+    id: reviewEvents.id,
+    questionId: reviewEvents.questionId,
+    questionTitle: reviewEvents.questionTitle,
+    questionRevision: reviewEvents.questionRevision,
+    rating: reviewEvents.rating,
+    answer: reviewEvents.answer,
+    createdAt: reviewEvents.createdAt,
+    after: reviewEvents.after,
+    questionAnswer: includeAnswers
+      ? reviewEvents.questionAnswer
+      : sql<null>`null`,
+    hasQuestionAnswer: includeAnswers
+      ? sql<boolean>`false`
+      : sql<boolean>`coalesce(${reviewEvents.questionAnswer} <> '', false)`,
+  };
+}
+
+function recentReviews(
+  db: Pick<Database, "select">,
+  userId: string,
+  includeAnswers: boolean,
+) {
+  return db
+    .select(recentReviewFields(includeAnswers))
+    .from(reviewEvents)
+    .where(eq(reviewEvents.userId, userId))
+    .orderBy(desc(reviewEvents.createdAt))
+    .limit(30);
+}
+
+function reviewWindow(
+  db: Pick<Database, "select">,
+  userId: string,
+  timeZone: string,
+  today: string,
+  now: number,
+) {
+  const isToday = sql`shiyi_review_local_day(${reviewEvents.createdAt}, ${timeZone}) = ${today}::date`;
+  return db
+    .select({
+      recent: sql<number>`count(*)::int`,
+      remembered: sql<number>`(count(*) filter (where ${reviewEvents.rating} > 1))::int`,
+      todayDistinct: sql<number>`count(distinct ${reviewEvents.questionId}) filter (where ${isToday})::int`,
+      newTodayDistinct: sql<number>`count(distinct ${reviewEvents.questionId}) filter (where ${isToday} and ${reviewEvents.before} is null)::int`,
+    })
+    .from(reviewEvents)
+    .where(
+      and(
+        eq(reviewEvents.userId, userId),
+        gte(reviewEvents.createdAt, new Date(now - 30 * 86_400_000)),
+      ),
+    );
+}
+
+function reviewDays(db: Pick<Database, "select">, userId: string) {
+  return db
+    .select({
+      date: reviewDayCounts.localDay,
+      count: reviewDayCounts.eventCount,
+    })
+    .from(reviewDayCounts)
+    .where(eq(reviewDayCounts.userId, userId))
+    .orderBy(reviewDayCounts.localDay);
+}
+
+function reviewOverview(
+  daily: Awaited<ReturnType<typeof reviewDays>>,
+  window: Awaited<ReturnType<typeof reviewWindow>>[number] | undefined,
+  logs: Awaited<ReturnType<typeof recentReviews>>,
+  today: string,
+  includeAnswers: boolean,
+  titles?: ReadonlyMap<string, string>,
+): WorkspaceReviewOverview {
+  const counts = new Set(daily.map(({ date }) => date));
+  let streak = 0;
+  const cursor = new Date(`${today}T12:00:00Z`);
+  if (!counts.has(today)) cursor.setUTCDate(cursor.getUTCDate() - 1);
+  while (counts.has(cursor.toISOString().slice(0, 10))) {
+    streak++;
+    cursor.setUTCDate(cursor.getUTCDate() - 1);
+  }
+  return {
+    activity: daily,
+    recentReviews: logs.map((r) => ({
+      id: r.id,
+      questionId: r.questionId,
+      title: r.questionTitle ?? titles?.get(r.questionId) ?? "已归档题目",
+      ...(includeAnswers
+        ? { questionAnswer: r.questionAnswer ?? null }
+        : { hasQuestionAnswer: r.hasQuestionAnswer }),
+      questionRevision: r.questionRevision,
+      rating: r.rating,
+      answer: r.answer,
+      createdAt: r.createdAt.toISOString(),
+      due: String(r.after.due),
+    })),
+    stats: {
+      streak,
+      totalReviews: daily.reduce((total, row) => total + row.count, 0),
+      reviewedToday: window?.todayDistinct ?? 0,
+      newLearnedToday: window?.newTodayDistinct ?? 0,
+      retention: window?.recent
+        ? Math.round((window.remembered / window.recent) * 100)
+        : null,
+    },
+  };
+}
+
+export async function readWorkspaceReviewOverview(
+  db: Pick<Database, "select">,
+  userId: string,
+  timeZone: string,
+  now: number,
+) {
+  const today = dateKey(new Date(now), timeZone);
+  const daily = await reviewDays(db, userId);
+  const [window] = await reviewWindow(db, userId, timeZone, today, now);
+  const logs = await recentReviews(db, userId, false);
+  return reviewOverview(daily, window, logs, today, false);
+}
+
+export async function readChangedOwnedQuestions(
+  db: Pick<Database, "select" | "execute">,
+  userId: string,
+  ids: string[],
+  previousFolderIds: string[],
+): Promise<{ questions: QuestionView[]; affectsPublications: boolean }> {
+  if (!ids.length) return { questions: [], affectsPublications: false };
+  const changed = await db
+    .select({
+      ...ownedQuestionFields(true),
+      deletedAt: questions.deletedAt,
+      purgedAt: questions.purgedAt,
+    })
+    .from(questions)
+    .where(and(eq(questions.ownerId, userId), inArray(questions.id, ids)));
+  const folderIds = new Set(previousFolderIds);
+  for (const row of changed) if (row.deckId) folderIds.add(row.deckId);
+  const { rows: folders } = folderIds.size
+    ? await db.execute<{
+        id: string;
+        parentId: string | null;
+        title: string;
+        publishedVersion: number;
+      }>(sql`
+    with recursive ancestors(id, parent_id, title, published_version) as (
+      select id, parent_id, title, published_version from decks
+      where owner_id = ${userId} and deleted_at is null
+        and ${inArray(decks.id, [...folderIds])}
+      union
+      select d.id, d.parent_id, d.title, d.published_version from decks d
+      join ancestors a on d.id = a.parent_id
+      where d.owner_id = ${userId} and d.deleted_at is null
+    )
+    select id, parent_id as "parentId", title, published_version as "publishedVersion" from ancestors
+  `)
+    : { rows: [] };
+  if (folders.some((folder) => folder.publishedVersion > 0))
+    return { questions: [], affectsPublications: true };
+  const visible = changed.filter((row) => !row.deletedAt && !row.purgedAt);
+  const states = visible.length
+    ? await db
+        .select(studyStateFields(true))
+        .from(studyCards)
+        .where(
+          and(
+            eq(studyCards.userId, userId),
+            inArray(
+              studyCards.questionId,
+              visible.map((row) => row.id),
+            ),
+          ),
+        )
+    : [];
+  const byFolder = new Map(folders.map((folder) => [folder.id, folder]));
+  const byQuestion = new Map(states.map((state) => [state.questionId, state]));
+  const questionViews = visible.map((row) => ({
+    ...publishedQuestion(row),
+    groupId: null,
+    position: row.position,
+    folderPath: formatOwnedFolderPath(byFolder, row.deckId),
+    deckTitle:
+      (row.deckId ? byFolder.get(row.deckId)?.title : undefined) ??
+      ROOT_FOLDER_LABEL,
+    isOwner: true,
+    hasAnswer: row.hasAnswer ?? false,
+    duplicateKey: compactContentHash(row.contentHash),
+    detailLoaded: false,
+    ...questionStudyState(byQuestion.get(row.id), true),
+  }));
+  return { questions: questionViews, affectsPublications: false };
 }
 
 export async function getWorkspace(
   identity: Identity,
-  { includeReviewAnswers = true, reader }: {
+  {
+    includeReviewAnswers = true,
+    includeRecentReviews = true,
+    includeOverview = true,
+    reader,
+    compact = false,
+    backupRows,
+  }: {
     includeReviewAnswers?: boolean;
+    includeRecentReviews?: boolean;
+    includeOverview?: boolean;
     reader?: Pick<Database, "select">;
+    compact?: boolean;
+    backupRows?: {
+      preferences: (typeof preferences.$inferSelect)[];
+      studyCards: (typeof studyCards.$inferSelect)[];
+      ownedDecks: (typeof decks.$inferSelect)[];
+      ownedQuestions: Omit<
+        typeof questions.$inferSelect,
+        "hasAnswer" | "answerDigest"
+      >[];
+      ownedReleases: Omit<typeof releases.$inferSelect, "questionSummaries">[];
+    };
   } = {},
 ): Promise<Workspace> {
   const db = reader ?? (await getDb());
@@ -429,12 +785,13 @@ export async function getWorkspace(
     keyRows,
     conceptRows,
     conceptFolderRows,
-  ] = await Promise.all([
-    db
-      .select()
-      .from(decks)
-      .where(and(eq(decks.ownerId, identity.id), isNull(decks.deletedAt)))
-      .orderBy(decks.createdAt),
+  ] = await readBatch(Boolean(reader), [
+    backupRows?.ownedDecks ??
+      db
+        .select()
+        .from(decks)
+        .where(and(eq(decks.ownerId, identity.id), isNull(decks.deletedAt)))
+        .orderBy(decks.createdAt),
     db
       .select({ deck: decks, subscription: subscriptions, owner: users.name })
       .from(subscriptions)
@@ -452,38 +809,30 @@ export async function getWorkspace(
       .innerJoin(users, eq(authorSubscriptions.authorId, users.id))
       .where(eq(authorSubscriptions.followerId, identity.id))
       .orderBy(desc(authorSubscriptions.createdAt)),
-    db.select().from(studyCards).where(eq(studyCards.userId, identity.id)),
-    db
-      .select({
-        id: reviewEvents.id,
-        questionId: reviewEvents.questionId,
-        questionTitle: reviewEvents.questionTitle,
-        questionRevision: reviewEvents.questionRevision,
-        rating: reviewEvents.rating,
-        answer: reviewEvents.answer,
-        createdAt: reviewEvents.createdAt,
-        after: reviewEvents.after,
-        questionAnswer: includeReviewAnswers
-          ? reviewEvents.questionAnswer
-          : sql<null>`null`,
-        hasQuestionAnswer: includeReviewAnswers
-          ? sql<boolean>`false`
-          : sql<boolean>`coalesce(${reviewEvents.questionAnswer} <> '', false)`,
-      })
-      .from(reviewEvents)
-      .where(eq(reviewEvents.userId, identity.id))
-      .orderBy(desc(reviewEvents.createdAt))
-      .limit(30),
-    db.select().from(preferences).where(eq(preferences.userId, identity.id)),
-    db
-      .select({
-        keyHint: credentials.keyHint,
-        provider: credentials.provider,
-        baseUrl: credentials.baseUrl,
-        model: credentials.model,
-      })
-      .from(credentials)
-      .where(eq(credentials.userId, identity.id)),
+    backupRows
+      ? backupRows.studyCards.map((row) => ({
+          ...row,
+          noteLength: null,
+          annotationCount: null,
+        }))
+      : db
+          .select(studyStateFields(compact))
+          .from(studyCards)
+          .where(eq(studyCards.userId, identity.id)),
+    includeOverview && includeRecentReviews ? recentReviews(db, identity.id, includeReviewAnswers) : [],
+    backupRows?.preferences ??
+      db.select().from(preferences).where(eq(preferences.userId, identity.id)),
+    !includeOverview
+      ? []
+      : db
+          .select({
+            keyHint: credentials.keyHint,
+            provider: credentials.provider,
+            baseUrl: credentials.baseUrl,
+            model: credentials.model,
+          })
+          .from(credentials)
+          .where(eq(credentials.userId, identity.id)),
     db.select().from(concepts).where(eq(concepts.userId, identity.id)),
     db
       .select()
@@ -504,12 +853,13 @@ export async function getWorkspace(
     ]);
   }
   const timeZone = prefRows[0]?.timeZone ?? "Asia/Shanghai";
-  const today = dateKey(new Date(), timeZone);
-  const dayExpression = sql<string>`to_char(${reviewEvents.createdAt} at time zone ${timeZone}, 'YYYY-MM-DD')`;
-  const recentCutoff = new Date(Date.now() - 30 * 86400_000);
+  const now = Date.now();
+  const today = dateKey(new Date(now), timeZone);
   const latestDeckIds = [
     ...new Set([
-      ...own.filter((d) => d.publishedVersion > 0).map((d) => d.id),
+      ...(backupRows
+        ? []
+        : own.filter((d) => d.publishedVersion > 0).map((d) => d.id)),
       ...subscribed
         .filter(
           (s) =>
@@ -524,51 +874,35 @@ export async function getWorkspace(
   const [
     drafts,
     reviewDailyRows,
+    [window],
     pinnedSubReleases,
     latestReleases,
     followedAuthorDecks,
-  ] = await Promise.all([
-    db
-      .select({
-        id: questions.id,
-        deckId: questions.deckId,
-        position: questions.position,
-        parentId: questions.parentId,
-        title: questions.title,
-        answer: questions.answer,
-        tags: questions.tags,
-        revision: questions.revision,
-        majorRevision: questions.majorRevision,
-        needsEditing: questions.needsEditing,
-        archived: questions.archived,
-        createdAt: questions.createdAt,
-        updatedAt: questions.updatedAt,
-        validation: questions.validation,
-      })
-      .from(questions)
-      .where(
-        and(
-          eq(questions.ownerId, identity.id),
-          isNull(questions.deletedAt),
-          isNull(questions.purgedAt),
-        ),
-      )
-      .orderBy(asc(questions.createdAt), asc(questions.id)),
-    db
-      .select({
-        date: dayExpression,
-        count: sql<number>`count(*)::int`,
-        recent: sql<number>`(count(*) filter (where ${reviewEvents.createdAt} >= ${recentCutoff}))::int`,
-        remembered: sql<number>`(count(*) filter (where ${reviewEvents.createdAt} >= ${recentCutoff} and ${reviewEvents.rating} > 1))::int`,
-        todayDistinct: sql<number>`count(distinct ${reviewEvents.questionId})::int`,
-        newTodayDistinct: sql<number>`count(distinct case when ${reviewEvents.before} is null then ${reviewEvents.questionId} end)::int`,
-      })
-      .from(reviewEvents)
-      .where(eq(reviewEvents.userId, identity.id))
-      .groupBy(sql`1`),
+  ] = await readBatch(Boolean(reader), [
+    backupRows
+      ? backupRows.ownedQuestions.map((row) => ({
+          ...row,
+          hasAnswer: null,
+          answerDigest: null,
+        }))
+      : db
+          .select(ownedQuestionFields(compact))
+          .from(questions)
+          .where(
+            and(
+              eq(questions.ownerId, identity.id),
+              isNull(questions.deletedAt),
+              isNull(questions.purgedAt),
+            ),
+          )
+          .orderBy(asc(questions.createdAt), asc(questions.id)),
+    includeOverview ? reviewDays(db, identity.id) : [],
+    includeOverview ? reviewWindow(db, identity.id, timeZone, today, now) : [],
     subscribed.length
       ? db
-          .select({ release: releases })
+          .select({
+            release: compact ? releaseSummaryFields : releaseSnapshotFields,
+          })
           .from(subscriptions)
           .innerJoin(
             releases,
@@ -581,7 +915,9 @@ export async function getWorkspace(
       : [],
     latestDeckIds.length
       ? db
-          .select({ release: releases })
+          .select({
+            release: compact ? releaseSummaryFields : releaseSnapshotFields,
+          })
           .from(releases)
           .innerJoin(
             decks,
@@ -614,6 +950,15 @@ export async function getWorkspace(
   const latestReleaseMap = new Map(
     latestReleases.map((p) => [p.release.deckId, p.release]),
   );
+  if (backupRows) {
+    const versionByDeck = new Map(
+      own.map((deck) => [deck.id, deck.publishedVersion]),
+    );
+    for (const release of backupRows.ownedReleases) {
+      if (versionByDeck.get(release.deckId) === release.version)
+        latestReleaseMap.set(release.deckId, release);
+    }
+  }
   const subscribedDeckIdSet = new Set(subscribed.map((s) => s.deck.id));
   const followedAuthors: FollowedAuthorView[] = followedRows.map((row) => {
     const publicDecks = followedAuthorDecks.filter(
@@ -639,11 +984,10 @@ export async function getWorkspace(
   const ownedTree = buildServerFolderTree(own);
   const questionViews: QuestionView[] = [];
   const deckViews: DeckView[] = [];
-  const now = Date.now();
 
   const countMetrics = (qs: readonly PublishedQuestion[]) => {
     const active = qs.filter((q) => !q.archived);
-    const eligible = active.filter((q) => q.answer.trim());
+    const eligible = active.filter(hasQuestionAnswer);
     const due = eligible.filter((q) => {
       const s = stateMap.get(q.id);
       return isQuestionDue(
@@ -665,10 +1009,23 @@ export async function getWorkspace(
     string,
     { count: number; due: number; newCount: number }
   >();
-  const serializedDraftList: PublishedQuestion[] = [];
+  const serializedDraftList: (PublishedQuestion & {
+    hasAnswer?: boolean;
+    answerDigest?: string;
+    duplicateKey?: string;
+  })[] = [];
 
   for (const rawQ of drafts) {
-    const q = publishedQuestion(rawQ);
+    const q = {
+      ...publishedQuestion(rawQ),
+      ...(rawQ.hasAnswer !== null
+        ? {
+            hasAnswer: rawQ.hasAnswer,
+            answerDigest: rawQ.answerDigest ?? undefined,
+            duplicateKey: compactContentHash(rawQ.contentHash),
+          }
+        : {}),
+    };
     serializedDraftList.push(q);
     const bucket = serializedDraftsByDeck.get(q.deckId);
     if (bucket) bucket.push(q);
@@ -681,7 +1038,7 @@ export async function getWorkspace(
         directMetricsByDeck.set(q.deckId, m);
       }
       m.count += 1;
-      if (q.answer.trim()) {
+      if (hasQuestionAnswer(q)) {
         const s = stateMap.get(q.id);
         if (
           isQuestionDue(
@@ -786,7 +1143,9 @@ export async function getWorkspace(
     }
 
     const validParentId =
-      deck.parentId && ownedTree.byId.has(deck.parentId) && deck.parentId !== deck.id
+      deck.parentId &&
+      ownedTree.byId.has(deck.parentId) &&
+      deck.parentId !== deck.id
         ? deck.parentId
         : null;
     deckViews.push({
@@ -831,21 +1190,17 @@ export async function getWorkspace(
     const folder = q.deckId ? ownedTree.byId.get(q.deckId) : undefined;
     const deckTitle = folder ? folder.title : ROOT_FOLDER_LABEL;
     const folderPath = getOwnedFolderPath(q.deckId);
+    const { answerDigest, validation, ...view } = q;
     questionViews.push({
-      ...q,
+      ...view,
+      ...(compact ? {} : { validation }),
       groupId: null,
       position: q.position ?? 0,
       isOwner: true,
       deckTitle,
       folderPath,
-      note: s?.note ?? "",
-      noteVersion: s?.noteVersion ?? 0,
-      annotations: Array.isArray(s?.annotations) ? s.annotations : [],
-      annotationsVersion: s?.annotationsVersion ?? 0,
-      favorite: s?.favorite ?? false,
-      fsrs: (s?.fsrs as StoredCard | null) ?? null,
-      studyVersion: s?.version ?? 0,
-      reviewedRevision: s?.reviewedRevision ?? 0,
+      ...questionStudyState(s, compact),
+      ...(compact ? { detailLoaded: false } : {}),
     });
   }
 
@@ -859,7 +1214,8 @@ export async function getWorkspace(
       item.deck.id,
       releaseTime,
     );
-    const validGroupIds = new Set(releaseGroups.map((g) => g.id));
+    const groupsById = new Map(releaseGroups.map((g) => [g.id, g]));
+    const paths = new Map<string | null, string>();
     const latest =
       !item.deck.deletedAt &&
       item.deck.visibility !== "private" &&
@@ -872,14 +1228,15 @@ export async function getWorkspace(
         : null;
     const metrics = countMetrics(pinned.questions);
     const placedFolderId =
-      item.subscription.folderId && ownedTree.byId.has(item.subscription.folderId)
+      item.subscription.folderId &&
+      ownedTree.byId.has(item.subscription.folderId)
         ? item.subscription.folderId
         : null;
     const placedPrefix = placedFolderId
       ? `${formatOwnedFolderPath(ownedTree.byId, placedFolderId)} / `
       : "";
     const directCount = pinned.questions.filter(
-      (q) => !q.archived && (!q.groupId || !validGroupIds.has(q.groupId)),
+      (q) => !q.archived && (!q.groupId || !groupsById.has(q.groupId)),
     ).length;
 
     deckViews.push({
@@ -910,28 +1267,28 @@ export async function getWorkspace(
     for (const q of pinned.questions) {
       const s = stateMap.get(q.id);
       const validGroupId =
-        q.groupId && validGroupIds.has(q.groupId) ? q.groupId : null;
-      const relPath = formatSubGroupPath(
-        pinned.title,
-        releaseGroups,
-        validGroupId,
-      );
+        q.groupId && groupsById.has(q.groupId) ? q.groupId : null;
+      let relPath = paths.get(validGroupId);
+      if (relPath === undefined) {
+        relPath = formatSubGroupPath(pinned.title, groupsById, validGroupId);
+        paths.set(validGroupId, relPath);
+      }
+      const { answerDigest, frontmatter, ...view } = q as PublishedQuestion & {
+        answerDigest?: string;
+        frontmatter?: string | null;
+      };
       questionViews.push({
-        ...q,
+        ...view,
         deckId: item.deck.id,
         groupId: validGroupId,
         position: q.position ?? 0,
         isOwner: false,
         deckTitle: pinned.title,
         folderPath: `${placedPrefix}${relPath}`,
-        note: s?.note ?? "",
-        noteVersion: s?.noteVersion ?? 0,
-        annotations: Array.isArray(s?.annotations) ? s.annotations : [],
-        annotationsVersion: s?.annotationsVersion ?? 0,
-        favorite: s?.favorite ?? false,
-        fsrs: (s?.fsrs as StoredCard | null) ?? null,
-        studyVersion: s?.version ?? 0,
-        reviewedRevision: s?.reviewedRevision ?? 0,
+        ...questionStudyState(s, compact),
+        ...(compact
+          ? { detailLoaded: false, releaseVersion: pinned.version }
+          : {}),
       });
     }
   }
@@ -943,31 +1300,6 @@ export async function getWorkspace(
   });
 
   const pref = prefRows[0];
-  const counts = new Map<string, number>();
-  const aggregate = {
-    total: 0,
-    recent: 0,
-    remembered: 0,
-    today: 0,
-    newToday: 0,
-  };
-  for (const row of reviewDailyRows) {
-    counts.set(row.date, row.count);
-    aggregate.total += row.count;
-    aggregate.recent += row.recent;
-    aggregate.remembered += row.remembered;
-    if (row.date === today) {
-      aggregate.today = row.todayDistinct;
-      aggregate.newToday = row.newTodayDistinct;
-    }
-  }
-  let streak = 0;
-  const cursor = new Date(`${today}T12:00:00Z`);
-  if (!counts.has(today)) cursor.setUTCDate(cursor.getUTCDate() - 1);
-  while (counts.has(cursor.toISOString().slice(0, 10))) {
-    streak++;
-    cursor.setUTCDate(cursor.getUTCDate() - 1);
-  }
   const rawConceptFolders: ConceptFolderView[] = conceptFolderRows.map(
     (row) => ({
       id: row.id,
@@ -999,39 +1331,31 @@ export async function getWorkspace(
 
   const active = questionViews.filter((q) => !q.archived);
   const titles = new Map(questionViews.map((q) => [q.id, q.title]));
+  const overview = reviewOverview(
+    reviewDailyRows,
+    window,
+    logs,
+    today,
+    includeReviewAnswers,
+    titles,
+  );
   return {
+    ...(compact ? { compact: true } : {}),
     user: identity,
     decks: deckViews,
     questions: questionViews,
     concepts: conceptViews,
     conceptFolders: conceptFolderViews,
     followedAuthors,
+    activity: overview.activity,
+    recentReviews: overview.recentReviews,
     stats: {
-      due: active.filter((q) => q.answer.trim() && isQuestionDue(q, now)).length,
-      new: active.filter((q) => q.answer.trim() && !q.fsrs).length,
-      reviewedToday: aggregate.today,
-      newLearnedToday: aggregate.newToday,
-      totalReviews: aggregate.total,
-      streak,
+      ...overview.stats,
+      due: active.filter((q) => hasQuestionAnswer(q) && isQuestionDue(q, now))
+        .length,
+      new: active.filter((q) => hasQuestionAnswer(q) && !q.fsrs).length,
       total: active.length,
-      retention: aggregate.recent
-        ? Math.round((aggregate.remembered / aggregate.recent) * 100)
-        : null,
     },
-    activity: Array.from(counts, ([date, count]) => ({ date, count })),
-    recentReviews: logs.slice(0, 30).map((r) => ({
-      id: r.id,
-      questionId: r.questionId,
-      title: r.questionTitle ?? titles.get(r.questionId) ?? "已归档题目",
-      ...(includeReviewAnswers
-        ? { questionAnswer: r.questionAnswer ?? null }
-        : { hasQuestionAnswer: r.hasQuestionAnswer }),
-      questionRevision: r.questionRevision,
-      rating: r.rating,
-      answer: r.answer,
-      createdAt: r.createdAt.toISOString(),
-      due: String(r.after.due),
-    })),
     settings: {
       hasKey: !!keyRows[0],
       keyHint: keyRows[0]?.keyHint ?? "",

@@ -15,7 +15,7 @@ import {
 } from "lucide-react";
 import type { DeckView, QuestionView, Workspace } from "@/lib/types";
 import { buildFolderIndex, ROOT_FOLDER_LABEL } from "@/lib/folders";
-import { buildReviewQueue, isQuestionDue } from "@/lib/review-queue";
+import { buildReviewQueue, hasQuestionAnswer, isQuestionDue } from "@/lib/review-queue";
 import { Button } from "./ui/button";
 
 export type ReviewHubProps = {
@@ -76,7 +76,7 @@ export function ReviewHub({
       .sort((a, b) => (b.fsrs?.lapses ?? 0) - (a.fsrs?.lapses ?? 0));
 
     const missing = data.questions.filter(
-      (q) => !q.archived && !q.answer.trim() && q.isOwner,
+      (q) => !q.archived && !hasQuestionAnswer(q) && q.isOwner,
     ).length;
 
     const byDeck = new Map<string, QuestionView[]>();

@@ -249,5 +249,5 @@ export const POST = route(async (request, user) => {
     autoSubscribeNew: data.autoSubscribeNew,
   });
   })();
-  return withWorkspaceEtag(user.id, response);
+  return withWorkspaceEtag(user.id, response, request);
 }, true);

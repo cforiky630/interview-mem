@@ -219,6 +219,9 @@ export function AiIsland({
   const editInFlight = useRef(false);
   const abort = useRef<AbortController | null>(null);
   const loadAbort = useRef<AbortController | null>(null);
+  const selectedThreadLoad = useRef<AbortController | null>(null);
+  const selectedThreadId = useRef<string | null>(null);
+  selectedThreadId.current = activeId;
   const scroll = useRef<HTMLDivElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const inFlight = useRef(false);
@@ -439,7 +442,7 @@ export function AiIsland({
     loadAbort.current = controller;
     setLoading(true);
     void api<Conversation[]>(
-      buildChatUrl(effectiveScope, question?.id, contextDeck?.id),
+      buildChatUrl(effectiveScope, question?.id, contextDeck?.id) + "&view=summary",
       undefined,
       { userId: data.user.id, signal: controller.signal },
     )
@@ -554,7 +557,9 @@ export function AiIsland({
 
   function selectThread(id: string) {
     const thread = threads.find((t) => t.id === id);
+    selectedThreadLoad.current?.abort();
     setActiveId(thread?.id ?? null);
+    selectedThreadId.current = thread?.id ?? null;
     setHistoryOpen(false);
     setQuote(thread?.quote ?? "");
     setQuoteExpanded(false);
@@ -562,6 +567,31 @@ export function AiIsland({
     setAttemptExpanded(false);
     setItems(thread?.messages ?? []);
     setError("");
+    if (thread?.messagesLoaded !== false) return;
+    const controller = new AbortController();
+    selectedThreadLoad.current = controller;
+    const target = loadedTargetRef.current;
+    const url = buildChatUrl(displayScope, displayQuestion?.id, displayDeck?.id) +
+      "&view=thread&conversationId=" + encodeURIComponent(id);
+    setLoading(true);
+    void api<Conversation[]>(url, undefined, { userId: data.user.id, signal: controller.signal })
+      .then(([loaded]) => {
+        if (controller.signal.aborted || target !== loadedTargetRef.current || selectedThreadId.current !== id) return;
+        if (!loaded) throw new Error("对话不存在。");
+        setThreads((current) => current.map((item) => item.id === id ? loaded : item));
+        setQuote(loaded.quote);
+        setItems(loaded.messages);
+      })
+      .catch((error) => {
+        if (!controller.signal.aborted && target === loadedTargetRef.current && selectedThreadId.current === id)
+          setError(error instanceof Error ? error.message : "暂时无法读取对话。");
+      })
+      .finally(() => {
+        if (selectedThreadLoad.current === controller) {
+          selectedThreadLoad.current = null;
+          setLoading(false);
+        }
+      });
   }
 
   async function send(
@@ -841,7 +871,8 @@ export function AiIsland({
       if (!sawTerminalEvent && !controller.signal.aborted) {
         throw new Error("连接在回答结束前意外断开。");
       }
-      const rows = await api<Conversation[]>(threadUrl, undefined, {
+      const rows = await api<Conversation[]>(threadUrl + "&view=summary" +
+        (resolvedId ? "&conversationId=" + encodeURIComponent(resolvedId) : ""), undefined, {
         userId: data.user.id,
         signal: controller.signal,
       });
@@ -899,7 +930,7 @@ export function AiIsland({
           ),
         );
         if (resolvedId) {
-          void api<Conversation[]>(threadUrl, undefined, {
+          void api<Conversation[]>(threadUrl + "&view=summary&conversationId=" + encodeURIComponent(resolvedId), undefined, {
             userId: data.user.id,
           })
             .then((rows) => {
@@ -1460,7 +1491,7 @@ export function AiIsland({
                   onClick={() => selectThread(t.id)}
                 >
                   <span>
-                    {formatThreadLabel(t, displayScope, displayQuestion?.answer)}
+                    {t.historyLabel ?? formatThreadLabel(t, displayScope, displayQuestion?.answer)}
                   </span>
                   {activeId === t.id && (
                     <Check size={14} className="ai-history-check" aria-hidden="true" />

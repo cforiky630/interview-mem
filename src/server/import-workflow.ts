@@ -916,6 +916,7 @@ export async function commitImport(userId: string, data: CommitRequest) {
       : candidates;
     const baseMs = await nextQuestionBaseMs(tx, userId);
     let insertSeq = 0;
+    const inserts: (typeof questions.$inferInsert)[] = [];
 
     for (const q of ordered) {
       const result = results.get(q.batchId)!;
@@ -975,7 +976,7 @@ export async function commitImport(userId: string, data: CommitRequest) {
       const ts = new Date(baseMs + insertSeq++);
       const position = await allocatePosition(targetFolderId);
       const id = crypto.randomUUID();
-      await tx.insert(questions).values({
+      inserts.push({
         id,
         deckId: targetFolderId,
         position,
@@ -997,6 +998,10 @@ export async function commitImport(userId: string, data: CommitRequest) {
       if (inputType === "questions") names.add(title);
     }
 
+    for (let offset = 0; offset < inserts.length; offset += 100) {
+      await tx.insert(questions).values(inserts.slice(offset, offset + 100));
+    }
+
     const createdFoldersCount = [...tree.byId.keys()].filter(
       (id) => !initialFolderIds.has(id),
     ).length;
@@ -1011,11 +1016,13 @@ export async function commitImport(userId: string, data: CommitRequest) {
         firstResult.reusedFolders = reusedFoldersCount;
     }
 
-    for (const [id, result] of results)
-      await tx
-        .update(imports)
-        .set({ status: "complete", result, commitHash: hash })
-        .where(and(eq(imports.id, id), eq(imports.userId, userId)));
+    const committed = JSON.stringify([...results].map(([id, result]) => ({ id, result })));
+    await tx.execute(sql`
+      update ${imports} as batch
+      set status = 'complete', result = committed.result, commit_hash = ${hash}
+      from jsonb_to_recordset(${committed}::jsonb) as committed(id text, result jsonb)
+      where batch.id = committed.id and batch.user_id = ${userId}
+    `);
 
     if (touchedFolderIds.size) {
       await tx

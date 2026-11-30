@@ -3,8 +3,8 @@ import { z } from "zod";
 import {
   and,
   asc,
-  desc,
   eq,
+  getTableColumns,
   gt,
   inArray,
   isNull,
@@ -16,7 +16,10 @@ import { getDb, type Database } from "@/db";
 import {
   authorSubscriptions,
   decks,
+  publicationQuestionIds,
+  questionMarkdownFields,
   questions,
+  releaseSummaryFields,
   releases,
   subscriptions,
 } from "@/db/schema";
@@ -28,7 +31,7 @@ import {
 } from "@/server/workspace";
 import { computeUnpublishedDiff } from "@/lib/subscriptions";
 import { AppError } from "@/server/errors";
-import { deckIdSchema } from "@/server/resource-ids";
+import { deckIdSchema, questionIdSchema } from "@/server/resource-ids";
 import { deckFields } from "@/server/content-fields";
 import {
   buildServerFolderTree,
@@ -40,11 +43,14 @@ import {
   folderDepth,
   groupIntoNewFolderInTx,
   loadActiveOwnedFolders,
+  lockUserTree,
   moveFolderInTx,
   placeSubscriptionInTx,
+  type ServerFolderTree,
 } from "@/server/folders";
 
 type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
+type PublicationIds = Map<string, Map<string, string>>;
 const deckColorSchema = z.enum(["sage", "blue", "sand", "rose"]);
 const publishVisibilitySchema = z.enum(["public", "unlisted"]);
 const conflictStrategySchema = z.enum(["abort", "merge", "keepBoth"]);
@@ -89,7 +95,7 @@ const schema = z.discriminatedUnion("action", [
     description: deckFields.description.default(""),
     color: deckColorSchema.default("sage"),
     folderIds: z.array(deckIdSchema).max(100).default([]),
-    questionIds: z.array(z.string().uuid()).max(200).default([]),
+    questionIds: z.array(questionIdSchema).max(200).default([]),
     subscriptionDeckIds: z.array(deckIdSchema).max(100).default([]),
     conflictStrategy: conflictStrategySchema.default("abort"),
   }),
@@ -182,7 +188,8 @@ async function publishDeckInTx(
     visibility: "public" | "unlisted";
     summary: string;
     skipUnchanged?: boolean;
-    preloadedHistory?: { release: typeof releases.$inferSelect }[];
+    ownedTree?: ServerFolderTree;
+    publicationIds?: PublicationIds;
   },
 ): Promise<{ deckId: string; version: number; skipped: boolean }> {
   if (deck.publishedVersion !== options.expectedVersion) {
@@ -190,8 +197,9 @@ async function publishDeckInTx(
   }
 
   // Load author's active folder tree to collect the recursive owned subtree (subscriptions structurally excluded).
-  const ownedFolders = await loadActiveOwnedFolders(tx, userId);
-  const ownedTree = buildServerFolderTree(ownedFolders);
+  const ownedTree =
+    options.ownedTree ??
+    buildServerFolderTree(await loadActiveOwnedFolders(tx, userId));
   const rootFolder = ownedTree.byId.get(deck.id) ?? deck;
   const subtreeFolderIds = new Set<string>([deck.id]);
   {
@@ -207,8 +215,9 @@ async function publishDeckInTx(
     }
   }
 
+  const { sourceText, ...questionColumns } = getTableColumns(questions);
   const rawItems = await tx
-    .select()
+    .select({ ...questionColumns, answer: questionMarkdownFields.answer })
     .from(questions)
     .where(
       and(
@@ -228,8 +237,9 @@ async function publishDeckInTx(
   }
 
   if (options.skipUnchanged && deck.publishedVersion > 0) {
+    const draftDigests = new Map(rawItems.map((q) => [q.id, q.answerDigest]));
     const [latest] = await tx
-      .select()
+      .select(releaseSummaryFields)
       .from(releases)
       .where(
         and(
@@ -242,7 +252,10 @@ async function publishDeckInTx(
         title: deck.title,
         description: deck.description,
         groups: subtree.groups,
-        questions: subtree.questions,
+        questions: subtree.questions.map((q) => ({
+          ...q,
+          answerDigest: draftDigests.get(q.id),
+        })),
       },
       latest,
     );
@@ -252,34 +265,36 @@ async function publishDeckInTx(
   }
 
   const version = deck.publishedVersion + 1;
-  const history =
-    options.preloadedHistory ??
-    (await tx
-      .select({ release: releases })
-      .from(releases)
-      .innerJoin(decks, eq(releases.deckId, decks.id))
-      .where(eq(decks.ownerId, userId))
-      .orderBy(desc(releases.version)));
-  const prior = new Map<
-    string,
-    (typeof history)[number]["release"]["questions"][number]
-  >();
-  const publishedElsewhere = new Set<string>();
-  for (const { release } of history)
-    for (const item of release.questions) {
-      const source = item.sourceQuestionId ?? item.id;
-      if (release.deckId === deck.id) {
-        if (!prior.has(source)) prior.set(source, item);
-      } else publishedElsewhere.add(source);
-    }
+  const prior = options.publicationIds ?? new Map();
+  const missing = subtree.questions
+    .map((q) => q.id)
+    .filter((id) => !prior.has(id));
+  if (missing.length) {
+    const rows = await tx
+      .select({
+        deckId: publicationQuestionIds.deckId,
+        sourceId: publicationQuestionIds.sourceId,
+        questionId: publicationQuestionIds.questionId,
+      })
+      .from(publicationQuestionIds)
+      .where(
+        and(
+          eq(publicationQuestionIds.ownerId, userId),
+          sql`${publicationQuestionIds.sourceId} in (select jsonb_array_elements_text(${JSON.stringify(missing)}::jsonb))`,
+        ),
+      );
+    for (const id of missing) prior.set(id, new Map());
+    for (const row of rows)
+      prior.get(row.sourceId)!.set(row.deckId, row.questionId);
+  }
 
   const aliases: (typeof questions.$inferInsert)[] = [];
   const snapshots = subtree.questions.map((serialized) => {
     const sourceId = serialized.id;
-    const previous = prior.get(sourceId);
-    const id =
-      previous?.id ??
-      (publishedElsewhere.has(sourceId) ? crypto.randomUUID() : sourceId);
+    const locations = prior.get(sourceId)!;
+    const previous = locations.get(deck.id);
+    const id = previous ?? (locations.size ? crypto.randomUUID() : sourceId);
+    locations.set(deck.id, id);
     if (id !== sourceId && !previous)
       aliases.push({
         id,
@@ -473,369 +488,358 @@ export const GET = route(async (_request, user) =>
 export const POST = route(async (request, user) => {
   const response = await (async () => {
     const data = await body(request, schema);
-  const db = await getDb();
+    const db = await getDb();
 
-  if (data.action === "create") {
-    const deck = await db.transaction((tx) =>
-      createFolderInTx(tx, user.id, {
-        title: data.title,
-        parentId: data.parentId,
-        description: data.description,
-        color: data.color,
-      }),
-    );
-    return NextResponse.json({ id: deck.id, deck });
-  }
-
-  if (data.action === "edit") {
-    await db.transaction((tx) =>
-      editFolderInTx(tx, user.id, {
-        deckId: data.deckId,
-        title: data.title,
-        description: data.description,
-        color: data.color,
-        expected: data.expected,
-      }),
-    );
-    return Response.json({ ok: true, updatedAt: new Date().toISOString() });
-  }
-
-  if (data.action === "moveFolder") {
-    return NextResponse.json(
-      await db.transaction((tx) =>
-        moveFolderInTx(tx, user.id, {
-          folderId: data.folderId,
-          targetParentId: data.targetParentId,
-          conflictStrategy: data.conflictStrategy,
-        }),
-      ),
-    );
-  }
-
-  if (data.action === "groupIntoNew") {
-    return NextResponse.json(
-      await db.transaction((tx) =>
-        groupIntoNewFolderInTx(tx, user.id, {
+    if (data.action === "create") {
+      const deck = await db.transaction((tx) =>
+        createFolderInTx(tx, user.id, {
+          title: data.title,
           parentId: data.parentId,
+          description: data.description,
+          color: data.color,
+        }),
+      );
+      return NextResponse.json({ id: deck.id, deck });
+    }
+
+    if (data.action === "edit") {
+      await db.transaction((tx) =>
+        editFolderInTx(tx, user.id, {
+          deckId: data.deckId,
           title: data.title,
           description: data.description,
           color: data.color,
-          folderIds: data.folderIds,
-          questionIds: data.questionIds,
-          subscriptionDeckIds: data.subscriptionDeckIds,
-          conflictStrategy: data.conflictStrategy,
+          expected: data.expected,
         }),
-      ),
-    );
-  }
+      );
+      return Response.json({ ok: true, updatedAt: new Date().toISOString() });
+    }
 
-  if (data.action === "dissolve") {
-    return NextResponse.json(
-      await db.transaction((tx) =>
-        dissolveFolderInTx(tx, user.id, {
-          folderId: data.folderId,
-          conflictStrategy: data.conflictStrategy,
-        }),
-      ),
-    );
-  }
-
-  if (data.action === "delete") {
-    if (data.mode === "trash") {
+    if (data.action === "moveFolder") {
       return NextResponse.json(
         await db.transaction((tx) =>
-          deleteFolderToTrashInTx(tx, user.id, data.deckId),
+          moveFolderInTx(tx, user.id, {
+            folderId: data.folderId,
+            targetParentId: data.targetParentId,
+            conflictStrategy: data.conflictStrategy,
+          }),
         ),
       );
     }
-    return NextResponse.json(
+
+    if (data.action === "groupIntoNew") {
+      return NextResponse.json(
+        await db.transaction((tx) =>
+          groupIntoNewFolderInTx(tx, user.id, {
+            parentId: data.parentId,
+            title: data.title,
+            description: data.description,
+            color: data.color,
+            folderIds: data.folderIds,
+            questionIds: data.questionIds,
+            subscriptionDeckIds: data.subscriptionDeckIds,
+            conflictStrategy: data.conflictStrategy,
+          }),
+        ),
+      );
+    }
+
+    if (data.action === "dissolve") {
+      return NextResponse.json(
+        await db.transaction((tx) =>
+          dissolveFolderInTx(tx, user.id, {
+            folderId: data.folderId,
+            conflictStrategy: data.conflictStrategy,
+          }),
+        ),
+      );
+    }
+
+    if (data.action === "delete") {
+      if (data.mode === "trash") {
+        return NextResponse.json(
+          await db.transaction((tx) =>
+            deleteFolderToTrashInTx(tx, user.id, data.deckId),
+          ),
+        );
+      }
+      return NextResponse.json(
+        await db.transaction((tx) =>
+          dissolveFolderInTx(tx, user.id, {
+            folderId: data.deckId,
+            conflictStrategy: data.conflictStrategy,
+          }),
+        ),
+      );
+    }
+
+    if (data.action === "placeSubscription") {
       await db.transaction((tx) =>
-        dissolveFolderInTx(tx, user.id, {
-          folderId: data.deckId,
-          conflictStrategy: data.conflictStrategy,
-        }),
-      ),
-    );
-  }
-
-  if (data.action === "placeSubscription") {
-    await db.transaction((tx) =>
-      placeSubscriptionInTx(tx, user.id, data.deckId, data.folderId),
-    );
-    return Response.json({ ok: true });
-  }
-
-  if (data.action === "publish") {
-    await ownedDeck(user.id, data.deckId);
-    return NextResponse.json(
-      await db.transaction(async (tx) => {
-        const [deck] = await tx
-          .select()
-          .from(decks)
-          .where(
-            and(
-              eq(decks.id, data.deckId),
-              eq(decks.ownerId, user.id),
-              isNull(decks.deletedAt),
-            ),
-          )
-          .for("no key update");
-        if (!deck) throw new AppError(404, "文件夹不存在或没有编辑权限。");
-        const published = await publishDeckInTx(tx, user.id, deck, {
-          expectedVersion: data.expectedVersion,
-          visibility: data.visibility,
-          summary: data.summary,
-        });
-        return { version: published.version };
-      }),
-    );
-  }
-
-  if (data.action === "batchPublish") {
-    const deckIds = data.items.map((item) => item.deckId);
-    return NextResponse.json(
-      await db.transaction(async (tx) => {
-        const locked = await tx
-          .select()
-          .from(decks)
-          .where(
-            and(
-              inArray(decks.id, deckIds),
-              eq(decks.ownerId, user.id),
-              isNull(decks.deletedAt),
-            ),
-          )
-          .orderBy(asc(decks.id))
-          .for("no key update");
-        const deckById = new Map(locked.map((d) => [d.id, d]));
-        if (deckById.size !== deckIds.length) {
-          throw new AppError(404, "部分文件夹不存在或没有发布权限。");
-        }
-        // Publish ancestors before descendants so autoSubscribeNew ancestor coverage deduplicates cleanly.
-        const ownedTree = buildServerFolderTree(
-          await loadActiveOwnedFolders(tx, user.id),
-        );
-        const orderedItems = [...data.items].sort(
-          (a, b) =>
-            folderDepth(ownedTree, a.deckId) - folderDepth(ownedTree, b.deckId),
-        );
-        const preloadedHistory = await tx
-          .select({ release: releases })
-          .from(releases)
-          .innerJoin(decks, eq(releases.deckId, decks.id))
-          .where(eq(decks.ownerId, user.id))
-          .orderBy(desc(releases.version));
-        const results: { deckId: string; version: number; skipped: boolean }[] =
-          [];
-        for (const item of orderedItems) {
-          const deck = deckById.get(item.deckId)!;
-          const published = await publishDeckInTx(tx, user.id, deck, {
-            expectedVersion: item.expectedVersion,
-            visibility: item.visibility ?? data.defaultVisibility,
-            summary: item.summary ?? data.defaultSummary,
-            skipUnchanged: item.skipUnchanged ?? data.skipUnchanged,
-            preloadedHistory,
-          });
-          results.push(published);
-          if (!published.skipped) {
-            const [createdRel] = await tx
-              .select({ release: releases })
-              .from(releases)
-              .where(
-                and(
-                  eq(releases.deckId, deck.id),
-                  eq(releases.version, published.version),
-                ),
-              );
-            if (createdRel) preloadedHistory.unshift(createdRel);
-          }
-        }
-        const publishedCount = results.filter((r) => !r.skipped).length;
-        const skippedCount = results.length - publishedCount;
-        return { ok: true, results, publishedCount, skippedCount };
-      }),
-    );
-  }
-
-  if (data.action === "unpublish") {
-    await ownedDeck(user.id, data.deckId);
-    await db
-      .update(decks)
-      .set({ visibility: "private", updatedAt: new Date() })
-      .where(
-        and(
-          eq(decks.id, data.deckId),
-          eq(decks.ownerId, user.id),
-          isNull(decks.deletedAt),
-        ),
+        placeSubscriptionInTx(tx, user.id, data.deckId, data.folderId),
       );
-    return NextResponse.json({ ok: true });
-  }
-
-  if (data.action === "subscribe") {
-    const [deck] = await db
-      .select()
-      .from(decks)
-      .where(eq(decks.id, data.deckId));
-    if (
-      !deck ||
-      deck.deletedAt ||
-      !deck.publishedVersion ||
-      deck.visibility === "private"
-    )
-      throw new AppError(404, "内容尚未发布或不可订阅。");
-    if (deck.ownerId === user.id)
-      throw new AppError(400, "你已经拥有这个文件夹。");
-    const targetFolderId = await verifyTargetPlacementFolder(
-      db,
-      user.id,
-      data.folderId,
-    );
-    await db
-      .insert(subscriptions)
-      .values({
-        userId: user.id,
-        deckId: deck.id,
-        folderId: targetFolderId,
-        seenVersion: deck.publishedVersion,
-        dismissedVersion: 0,
-      })
-      .onConflictDoNothing();
-    return NextResponse.json({ ok: true });
-  }
-
-  if (data.action === "batchSubscribe") {
-    const uniqueIds = [...new Set(data.deckIds)];
-    const targetFolderId = await verifyTargetPlacementFolder(
-      db,
-      user.id,
-      data.folderId,
-    );
-    const validDecks = await db
-      .select({ id: decks.id, publishedVersion: decks.publishedVersion })
-      .from(decks)
-      .where(
-        and(
-          inArray(decks.id, uniqueIds),
-          isNull(decks.deletedAt),
-          gt(decks.publishedVersion, 0),
-          ne(decks.visibility, "private"),
-          ne(decks.ownerId, user.id),
-        ),
-      );
-    if (!validDecks.length) {
-      return NextResponse.json({
-        ok: true,
-        subscribed: 0,
-        skipped: uniqueIds.length,
-      });
+      return Response.json({ ok: true });
     }
-    const inserted = await db
-      .insert(subscriptions)
-      .values(
-        validDecks.map((d) => ({
-          userId: user.id,
-          deckId: d.id,
-          folderId: targetFolderId,
-          seenVersion: d.publishedVersion,
-          dismissedVersion: 0,
-        })),
-      )
-      .onConflictDoNothing()
-      .returning({ deckId: subscriptions.deckId });
-    return NextResponse.json({
-      ok: true,
-      subscribed: inserted.length,
-      skipped: uniqueIds.length - inserted.length,
-    });
-  }
 
-  if (data.action === "unsubscribe") {
-    await db
-      .delete(subscriptions)
-      .where(
-        and(
-          eq(subscriptions.userId, user.id),
-          eq(subscriptions.deckId, data.deckId),
-        ),
+    if (data.action === "publish") {
+      return NextResponse.json(
+        await db.transaction(async (tx) => {
+          await lockUserTree(tx, user.id);
+          const [deck] = await tx
+            .select()
+            .from(decks)
+            .where(
+              and(
+                eq(decks.id, data.deckId),
+                eq(decks.ownerId, user.id),
+                isNull(decks.deletedAt),
+              ),
+            )
+            .for("no key update");
+          if (!deck) throw new AppError(404, "文件夹不存在或没有编辑权限。");
+          const published = await publishDeckInTx(tx, user.id, deck, {
+            expectedVersion: data.expectedVersion,
+            visibility: data.visibility,
+            summary: data.summary,
+          });
+          return { version: published.version };
+        }),
       );
-    return NextResponse.json({ ok: true });
-  }
+    }
 
-  if (data.action === "batchUnsubscribe") {
-    const uniqueIds = [...new Set(data.deckIds)];
-    const removed = await db
-      .delete(subscriptions)
-      .where(
-        and(
-          eq(subscriptions.userId, user.id),
-          inArray(subscriptions.deckId, uniqueIds),
-        ),
+    if (data.action === "batchPublish") {
+      const deckIds = data.items.map((item) => item.deckId);
+      return NextResponse.json(
+        await db.transaction(async (tx) => {
+          await lockUserTree(tx, user.id);
+          const locked = await tx
+            .select()
+            .from(decks)
+            .where(
+              and(
+                inArray(decks.id, deckIds),
+                eq(decks.ownerId, user.id),
+                isNull(decks.deletedAt),
+              ),
+            )
+            .orderBy(asc(decks.id))
+            .for("no key update");
+          const deckById = new Map(locked.map((d) => [d.id, d]));
+          if (deckById.size !== deckIds.length) {
+            throw new AppError(404, "部分文件夹不存在或没有发布权限。");
+          }
+          // Publish ancestors before descendants so autoSubscribeNew ancestor coverage deduplicates cleanly.
+          const ownedTree = buildServerFolderTree(
+            await loadActiveOwnedFolders(tx, user.id),
+          );
+          const orderedItems = [...data.items].sort(
+            (a, b) =>
+              folderDepth(ownedTree, a.deckId) -
+              folderDepth(ownedTree, b.deckId),
+          );
+          const publicationIds: PublicationIds = new Map();
+          const results: {
+            deckId: string;
+            version: number;
+            skipped: boolean;
+          }[] = [];
+          for (const item of orderedItems) {
+            const deck = deckById.get(item.deckId)!;
+            const published = await publishDeckInTx(tx, user.id, deck, {
+              expectedVersion: item.expectedVersion,
+              visibility: item.visibility ?? data.defaultVisibility,
+              summary: item.summary ?? data.defaultSummary,
+              skipUnchanged: item.skipUnchanged ?? data.skipUnchanged,
+              ownedTree,
+              publicationIds,
+            });
+            results.push(published);
+          }
+          const publishedCount = results.filter((r) => !r.skipped).length;
+          const skippedCount = results.length - publishedCount;
+          return { ok: true, results, publishedCount, skippedCount };
+        }),
+      );
+    }
+
+    if (data.action === "unpublish") {
+      await ownedDeck(user.id, data.deckId);
+      await db
+        .update(decks)
+        .set({ visibility: "private", updatedAt: new Date() })
+        .where(
+          and(
+            eq(decks.id, data.deckId),
+            eq(decks.ownerId, user.id),
+            isNull(decks.deletedAt),
+          ),
+        );
+      return NextResponse.json({ ok: true });
+    }
+
+    if (data.action === "subscribe") {
+      const [deck] = await db
+        .select()
+        .from(decks)
+        .where(eq(decks.id, data.deckId));
+      if (
+        !deck ||
+        deck.deletedAt ||
+        !deck.publishedVersion ||
+        deck.visibility === "private"
       )
-      .returning({ deckId: subscriptions.deckId });
-    return NextResponse.json({ ok: true, removed: removed.length });
-  }
-
-  if (data.action === "acknowledge") {
-    return NextResponse.json(
-      await applySubscriptionUpdate(db, user.id, data.deckId, data.version),
-    );
-  }
-
-  if (data.action === "applyUpdate") {
-    return NextResponse.json(
-      await applySubscriptionUpdate(
+        throw new AppError(404, "内容尚未发布或不可订阅。");
+      if (deck.ownerId === user.id)
+        throw new AppError(400, "你已经拥有这个文件夹。");
+      const targetFolderId = await verifyTargetPlacementFolder(
         db,
         user.id,
-        data.deckId,
-        data.targetVersion,
-      ),
-    );
-  }
+        data.folderId,
+      );
+      await db
+        .insert(subscriptions)
+        .values({
+          userId: user.id,
+          deckId: deck.id,
+          folderId: targetFolderId,
+          seenVersion: deck.publishedVersion,
+          dismissedVersion: 0,
+        })
+        .onConflictDoNothing();
+      return NextResponse.json({ ok: true });
+    }
 
-  if (data.action === "dismissUpdate") {
-    const [row] = await db
-      .select({
-        publishedVersion: decks.publishedVersion,
-        dismissedVersion: subscriptions.dismissedVersion,
-      })
-      .from(subscriptions)
-      .innerJoin(decks, eq(subscriptions.deckId, decks.id))
-      .where(
-        and(
-          eq(subscriptions.userId, user.id),
-          eq(subscriptions.deckId, data.deckId),
+    if (data.action === "batchSubscribe") {
+      const uniqueIds = [...new Set(data.deckIds)];
+      const targetFolderId = await verifyTargetPlacementFolder(
+        db,
+        user.id,
+        data.folderId,
+      );
+      const validDecks = await db
+        .select({ id: decks.id, publishedVersion: decks.publishedVersion })
+        .from(decks)
+        .where(
+          and(
+            inArray(decks.id, uniqueIds),
+            isNull(decks.deletedAt),
+            gt(decks.publishedVersion, 0),
+            ne(decks.visibility, "private"),
+            ne(decks.ownerId, user.id),
+          ),
+        );
+      if (!validDecks.length) {
+        return NextResponse.json({
+          ok: true,
+          subscribed: 0,
+          skipped: uniqueIds.length,
+        });
+      }
+      const inserted = await db
+        .insert(subscriptions)
+        .values(
+          validDecks.map((d) => ({
+            userId: user.id,
+            deckId: d.id,
+            folderId: targetFolderId,
+            seenVersion: d.publishedVersion,
+            dismissedVersion: 0,
+          })),
+        )
+        .onConflictDoNothing()
+        .returning({ deckId: subscriptions.deckId });
+      return NextResponse.json({
+        ok: true,
+        subscribed: inserted.length,
+        skipped: uniqueIds.length - inserted.length,
+      });
+    }
+
+    if (data.action === "unsubscribe") {
+      await db
+        .delete(subscriptions)
+        .where(
+          and(
+            eq(subscriptions.userId, user.id),
+            eq(subscriptions.deckId, data.deckId),
+          ),
+        );
+      return NextResponse.json({ ok: true });
+    }
+
+    if (data.action === "batchUnsubscribe") {
+      const uniqueIds = [...new Set(data.deckIds)];
+      const removed = await db
+        .delete(subscriptions)
+        .where(
+          and(
+            eq(subscriptions.userId, user.id),
+            inArray(subscriptions.deckId, uniqueIds),
+          ),
+        )
+        .returning({ deckId: subscriptions.deckId });
+      return NextResponse.json({ ok: true, removed: removed.length });
+    }
+
+    if (data.action === "acknowledge") {
+      return NextResponse.json(
+        await applySubscriptionUpdate(db, user.id, data.deckId, data.version),
+      );
+    }
+
+    if (data.action === "applyUpdate") {
+      return NextResponse.json(
+        await applySubscriptionUpdate(
+          db,
+          user.id,
+          data.deckId,
+          data.targetVersion,
         ),
       );
-    if (!row) throw new AppError(404, "订阅不可访问。");
-    if (data.version > row.publishedVersion) {
-      throw new AppError(400, "版本号无效。");
     }
-    const nextDismissed = Math.max(row.dismissedVersion, data.version);
-    await db
-      .update(subscriptions)
-      .set({ dismissedVersion: nextDismissed })
-      .where(
-        and(
-          eq(subscriptions.userId, user.id),
-          eq(subscriptions.deckId, data.deckId),
-        ),
-      );
-    return NextResponse.json({ ok: true, dismissedVersion: nextDismissed });
-  }
 
-  if (data.action === "applyAllUpdates") {
-    const targetIds = data.deckIds ? [...new Set(data.deckIds)] : undefined;
-    if (targetIds && !targetIds.length) {
-      return NextResponse.json({ ok: true, updated: 0 });
+    if (data.action === "dismissUpdate") {
+      const [row] = await db
+        .select({
+          publishedVersion: decks.publishedVersion,
+          dismissedVersion: subscriptions.dismissedVersion,
+        })
+        .from(subscriptions)
+        .innerJoin(decks, eq(subscriptions.deckId, decks.id))
+        .where(
+          and(
+            eq(subscriptions.userId, user.id),
+            eq(subscriptions.deckId, data.deckId),
+          ),
+        );
+      if (!row) throw new AppError(404, "订阅不可访问。");
+      if (data.version > row.publishedVersion) {
+        throw new AppError(400, "版本号无效。");
+      }
+      const nextDismissed = Math.max(row.dismissedVersion, data.version);
+      await db
+        .update(subscriptions)
+        .set({ dismissedVersion: nextDismissed })
+        .where(
+          and(
+            eq(subscriptions.userId, user.id),
+            eq(subscriptions.deckId, data.deckId),
+          ),
+        );
+      return NextResponse.json({ ok: true, dismissedVersion: nextDismissed });
     }
-    const idFilter = targetIds?.length
-      ? sql`and s.deck_id in (${sql.join(
-          targetIds.map((id) => sql`${id}`),
-          sql`, `,
-        )})`
-      : sql``;
-    const updatedRows = await db.execute(sql`
+
+    if (data.action === "applyAllUpdates") {
+      const targetIds = data.deckIds ? [...new Set(data.deckIds)] : undefined;
+      if (targetIds && !targetIds.length) {
+        return NextResponse.json({ ok: true, updated: 0 });
+      }
+      const idFilter = targetIds?.length
+        ? sql`and s.deck_id in (${sql.join(
+            targetIds.map((id) => sql`${id}`),
+            sql`, `,
+          )})`
+        : sql``;
+      const updatedRows = await db.execute(sql`
       update ${subscriptions} as s
       set seen_version = d.published_version,
           dismissed_version = 0
@@ -848,10 +852,10 @@ export const POST = route(async (request, user) => {
         ${idFilter}
       returning s.deck_id
     `);
-    return NextResponse.json({ ok: true, updated: updatedRows.rows.length });
-  }
+      return NextResponse.json({ ok: true, updated: updatedRows.rows.length });
+    }
 
-  return NextResponse.json({ ok: true });
+    return NextResponse.json({ ok: true });
   })();
-  return withWorkspaceEtag(user.id, response);
+  return withWorkspaceEtag(user.id, response, request);
 }, true);

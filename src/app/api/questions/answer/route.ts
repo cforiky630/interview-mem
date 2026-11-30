@@ -3,11 +3,12 @@ import { body, route } from "@/server/api";
 import { accessibleQuestion } from "@/server/workspace";
 import { acquireAi, aiCredential, providerRequest } from "@/server/ai";
 import { AppError } from "@/server/errors";
+import { questionIdSchema } from "@/server/resource-ids";
 import { wrapUntrustedTag } from "@/server/prompt-safety";
 
 export const runtime = "nodejs";
 const schema = z.object({
-  questionId: z.string().uuid(),
+  questionId: questionIdSchema,
   expectedRevision: z.number().int().positive(),
   instructions: z.string().trim().max(1000).default(""),
 });

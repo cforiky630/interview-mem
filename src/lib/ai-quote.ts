@@ -41,15 +41,30 @@ export function formatThreadLabel(
 ): string {
   const firstUser =
     thread.messages.find((m) => m.role === "user")?.content ?? "";
+  const hasAttempt = scope === "question" && Boolean(thread.attempt.trim());
+  const highlight =
+    scope === "question" &&
+    !hasAttempt &&
+    !isFullAnswerQuote(thread.quote, thread.answerSnapshot || fallbackAnswer)
+      ? thread.quote
+      : "";
+  return formatThreadHistoryLabel(scope, { firstUser, hasAttempt, highlight });
+}
+
+export function formatThreadHistoryLabel(
+  scope: ConversationScope,
+  {
+    firstUser,
+    hasAttempt,
+    highlight,
+  }: { firstUser: string; hasAttempt: boolean; highlight: string },
+): string {
   if (scope === "question") {
-    if (thread.attempt.trim()) {
+    if (hasAttempt) {
       return `[作答点评] ${formatQuotePreview(firstUser || "默写点评", 24)}`;
     }
-    if (
-      thread.quote.trim() &&
-      !isFullAnswerQuote(thread.quote, thread.answerSnapshot || fallbackAnswer)
-    ) {
-      return `划选：${formatQuotePreview(thread.quote, 24)}`;
+    if (highlight.trim()) {
+      return `划选：${formatQuotePreview(highlight, 24)}`;
     }
     return formatQuotePreview(firstUser, 28) || "题目问答";
   }
