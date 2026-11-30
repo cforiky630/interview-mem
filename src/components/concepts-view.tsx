@@ -2227,27 +2227,38 @@ export function ConceptsView({
       {mentionedConcept && (
         <Dialog
           open
-          onOpenChange={(open) => { if (!open) setMentionId(null); }}
+          onOpenChange={(open) => {
+            if (!open) setMentionId(null);
+          }}
           title={`提及「${mentionedConcept.term}」的题目`}
           description="按概念名称和别名匹配题目标题与正文。"
         >
-          {mentions.length ? (
-            <ul className="concept-mention-list">
-              {mentions.map((question) => (
-                <li key={question.id}>
-                  <button type="button" className="library-item-main" onClick={() => {
-                    setMentionId(null);
-                    onOpenQuestion(question);
-                  }}>
-                    <strong>{question.title}</strong>
-                    {question.folderPath && <small className="muted">{question.folderPath}</small>}
-                  </button>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="muted">当前资料里没有找到这个概念。</p>
-          )}
+          <div className="dialog-form">
+            {mentions.length ? (
+              <ul className="concept-mention-list">
+                {mentions.map((question) => (
+                  <li key={question.id}>
+                    <button
+                      type="button"
+                      className="concept-mention-result"
+                      onClick={() => {
+                        setMentionId(null);
+                        onOpenQuestion(question);
+                      }}
+                    >
+                      <span>
+                        <strong>{question.title}</strong>
+                        {question.folderPath && <small>{question.folderPath}</small>}
+                      </span>
+                      <ArrowUpRight size={15} aria-hidden="true" />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="muted">当前资料里没有找到这个概念。</p>
+            )}
+          </div>
         </Dialog>
       )}
       {createFolderParentId !== undefined && (

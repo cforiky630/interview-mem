@@ -62,10 +62,13 @@ export function buildScopeKey(
   userId: string,
   questionId?: string,
   deckId?: string,
+  conceptFolderId?: string | null,
 ) {
   if (scope === "question" && questionId) return `q:${questionId}`;
   if (scope === "deck" && deckId) return `d:${deckId}`;
-  return `w:${userId}`;
+  return conceptFolderId === undefined
+    ? `w:${userId}`
+    : `w:${userId}:concepts:${conceptFolderId ?? ""}`;
 }
 
 export function buildChatUrl(

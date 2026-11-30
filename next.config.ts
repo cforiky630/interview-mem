@@ -22,6 +22,7 @@ const nextConfig: NextConfig = {
       "style-src 'self' 'unsafe-inline'",
       "img-src 'self' data: blob:",
       "font-src 'self' data:",
+      "media-src 'self' blob:",
       `connect-src 'self' https://challenges.cloudflare.com${isDev ? " ws: wss:" : ""}`,
       "frame-src https://challenges.cloudflare.com",
       "object-src 'none'",
@@ -39,7 +40,7 @@ const nextConfig: NextConfig = {
           {
             key: "Permissions-Policy",
             value:
-              "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
+              "camera=(), microphone=(self), geolocation=(), payment=(), usb=()",
           },
           { key: "Content-Security-Policy", value: csp },
         ],

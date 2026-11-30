@@ -90,6 +90,7 @@ export const GET = route(async (request, user) => {
           ...(meta?.reasoning ? { reasoning: meta.reasoning } : {}),
           ...(meta?.toolSteps?.length ? { toolSteps: meta.toolSteps } : {}),
           ...(meta?.references?.length ? { references: meta.references } : {}),
+          ...(meta?.conceptApproval ? { conceptApproval: meta.conceptApproval } : {}),
         })),
     })),
   );

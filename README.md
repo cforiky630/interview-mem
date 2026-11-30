@@ -31,7 +31,7 @@ npm run dev
 - 可以导入「题目与答案」或「只有题目」。只有题目时，自动切分按每行一题识别，可处理编号、列表和 Markdown 标题。无答案的题可在「我的资料」的「待整理」中找到，同一文件夹中已有的同名题目会跳过。
 - 在「待整理」或无答案的学习卡中选择「AI 写答案」，用当前账号的模型生成草稿。可以补充要求、重新生成、编辑和恢复草稿，保存为参考答案后即可纳入复习。
 - 整页编辑题目，正文和追问共用一份内容；支持富文本、Markdown 原文、自动识别及选中问答手动指定追问。整篇粘贴多道主问题时先预览切分，再确认更新当前题或全部新增。编辑、导入及笔记草稿按账号保存在当前浏览器。
-- 整题默写和口述答题；对照参考答案后自评，作答随复习记录按账号保存，可在回顾记录中展开。
+- 整题默写和口述答题。口述可录音、回放、转成文字并编辑，再对照参考答案和自评。作答文字随复习记录按账号保存，可在回顾记录中展开。
 - 段落原地默写，支持单段、嵌套列表中的单个要点或整篇遮挡，对照后可重写。草稿按账号、题目版本和段落保存在当前浏览器；不会覆盖参考答案。
 - 正文、追问、笔记、记忆分栏；面试追问用独立卡片切换并按需翻答案。AI 侧栏默认收起，划选仍可随时提问。
 - FSRS-7 调度支持先回忆再展开答案、四档评分、下次复习时间、单题预测遗忘曲线、学习热力图与历史记录。默认每日目标为 5 道、最多新学 3 道。同一题当天重复评分按一道计，目标可在设置中调整，也可自行选择题目练习。
@@ -138,13 +138,19 @@ npm run library:import -- --source content/interview-original --owner <OWNER_UUI
 
 在「设置」→「AI 模型」选择预设，填写 Base URL、API Key 与模型名后保存连接。测试连接使用当前表单，测试请求的费用计入自己的模型服务账号。自动切分、整篇导入和复习可直接使用。
 
-统一使用 OpenAI Chat Completions 协议。预设只填入地址和模型建议，模型名仍可手动修改；聊天、AI 导入和连接测试共用同一份连接配置。Base URL 填接口根路径（例如 `https://api.example.com/v1`），也兼容粘贴完整的 `/chat/completions` 地址。DeepSeek 预设参考[官方兼容说明](https://api-docs.deepseek.com/)，OpenAI 请求参数参考[Chat Completions 文档](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create)。
+文本功能使用 OpenAI Chat Completions 协议。预设只填入地址和模型建议，模型名仍可手动修改；聊天、AI 导入和连接测试共用同一份连接配置。Base URL 填接口根路径（例如 `https://api.example.com/v1`），也兼容粘贴完整的 `/chat/completions` 地址。DeepSeek 预设参考[官方兼容说明](https://api-docs.deepseek.com/)，OpenAI 请求参数参考[Chat Completions 文档](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create)。
+
+口述录音需要 HTTPS 或 `localhost`。每段最长 5 分钟、最多 4 MB，可先在当前页面回放。点击「转成文字」才把录音交给转写服务，确认后填入作答草稿，有手写内容时追加在后面。
+
+语音转写使用 `/audio/transcriptions`，默认用账号已有的连接和 `gpt-transcribe` 模型。如果账号连接仅支持文本，可以由管理员设置 `AI_TRANSCRIPTION_API_KEY` 为登录用户提供独立的转写服务，费用计入此密钥对应的服务账号。独立服务地址默认是 `https://api.openai.com/v1`，可用 `AI_TRANSCRIPTION_BASE_URL` 修改。兼容网关使用其他转写模型时，可设置 `AI_TRANSCRIPTION_MODEL`。 [音频转写接口文档](https://developers.openai.com/api/docs/guides/speech-to-text)
 
 省略 Key 时仅保留相同 Base URL 下已保存的 Key；换到其他接口后需要重新填写。原有 DeepSeek 配置会保留原模型和加密密钥，迁移后仍走原地址。
 
 自定义地址使用公网 HTTPS，拒绝 URL 中的账号密码及查询参数，不跟随重定向；DNS 检查后的地址直接用于连接。若本机代理使用 `198.18.0.0/15` 虚拟地址，OpenAI 和 DeepSeek 官方来源可直接使用；其他网关由服务器管理员在 `.env.local` 中配置准确的 `AI_PROXY_TRUSTED_ORIGINS=https://your-gateway.example.com`，多个来源用逗号分隔。此配置只允许代理虚拟网段，仍不开放回环、私网和云元数据地址。
 
 与 AI 助手对话时会发送当前题目、选文及有限的对话上下文。自己的题目还会附上所属文件夹的名称和简介，以便生成编辑建议。AI 解析发送本批原文及行号，AI 写答案发送所选题目、标签及补充要求。
+
+在概念页打开 AI 助手，可以查询当前概念范围的释义、别名和来源题。支持工具调用的模型可以提出新增、修改、移动或删除概念的提案。点「审阅变更」可以查看原内容、变更后内容和关联批注影响，再批准或拒绝。批准以展示的版本为准，内容变化时需要重新生成提案。
 
 密钥是**服务端托管加密**：应用服务器在请求模型时会解密使用，不能把这称为端到端加密。`KEY_ENCRYPTION_SECRET` 应与数据库分开保存并备份；直接更换该主密钥会让已有用户 Key 无法解密，需迁移或让用户重新配置。密钥不会返回页面，也不应进入日志或数据导出。
 

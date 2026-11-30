@@ -81,6 +81,8 @@ import { ContentValidationPanel } from "./content-validation";
 import { QuestionAnnotationsPanel } from "./question-annotations-panel";
 import { ConceptPopover, type ConceptAnchorRect } from "./concept-popover";
 import { QuestionNotePanel } from "./question-note-panel";
+import { OralRecordingControls } from "./oral-recording-controls";
+import { useOralRecording } from "./use-oral-recording";
 import type { AiTrigger } from "./ai-island";
 import {
   InlineAnswerEditor,
@@ -482,6 +484,26 @@ export function QuestionReader({
     question.id,
     question.revision,
   );
+  const oralRecording = useOralRecording(
+    answerKey,
+    data.user.id,
+    Boolean(review && inputMode === "oral" && !revealed),
+  );
+  function updatePracticeAnswer(text: string) {
+    setAnswer(text);
+    if (!savePracticeDraft(answerKey, text))
+      toast.error("草稿暂时无法保存在浏览器中。");
+  }
+  function applyOralTranscript(text: string) {
+    const nextAnswer = answer.trim() ? `${answer}\n\n${text}` : text;
+    if (nextAnswer.length > MAX_REVIEW_ANSWER_LENGTH) {
+      toast.error("作答已接近字数上限，请先精简现有草稿。");
+      return false;
+    }
+    updatePracticeAnswer(nextAnswer);
+    setOralScratchpadOpen(true);
+    return true;
+  }
   const paragraphPrefix = practiceDraftKey(
     data.user.id,
     question.id,
@@ -731,7 +753,7 @@ export function QuestionReader({
     function keys(event: KeyboardEvent) {
       if (
         (event.target as HTMLElement).closest(
-          "input,textarea,select,[contenteditable='true'],[role='dialog']:not([hidden]),button",
+          "input,textarea,select,[contenteditable='true'],[role='dialog']:not([hidden]),button,.oral-recording",
         ) ||
         globalThis.document.querySelector(
           "[role='dialog']:not([hidden]), .action-menu[open], .action-menu:popover-open, .user-menu-popover:popover-open",
@@ -1455,6 +1477,14 @@ export function QuestionReader({
   const showOralScratchpad = Boolean(
     oralScratchpadOpen || (revealed && Boolean(answer.trim())),
   );
+  const oralElapsedSeconds = oralRecording.seconds ?? oralSeconds;
+  const showOralTimerControls =
+    oralRecording.phase === "idle" && oralRecording.seconds === null;
+  const oralTimerLabel = oralRunning
+    ? "暂停计时"
+    : oralSeconds > 0
+      ? "继续计时"
+      : "开始计时";
   const ratings = [
     { rating: 1, label: "忘了", cramHint: "再巩固", className: "again" },
     { rating: 2, label: "困难", cramHint: "有卡顿", className: "hard" },
@@ -1539,11 +1569,7 @@ export function QuestionReader({
           maxLength={MAX_REVIEW_ANSWER_LENGTH}
           rows={7}
           readOnly={revealed}
-          onChange={(event) => {
-            setAnswer(event.target.value);
-            if (!savePracticeDraft(answerKey, event.target.value))
-              toast.error("草稿暂时无法保存在浏览器中。");
-          }}
+          onChange={(event) => updatePracticeAnswer(event.target.value)}
           onKeyDown={(event) => {
             if (
               event.key === "Enter" &&
@@ -1560,33 +1586,22 @@ export function QuestionReader({
           <Mic size={26} strokeWidth={1.3} />
           <p>试着脱稿大声说一遍：先抛结论，再讲机制与取舍。</p>
           <div
-            className={`oral-timer ${oralSeconds > 120 ? "is-overtime" : ""}`}
+            className={`oral-timer ${oralElapsedSeconds > 120 ? "is-overtime" : ""}`}
           >
             <Clock size={14} aria-hidden="true" />
-            <span>{formatTimer(oralSeconds)} / 02:00</span>
-            <button
-              type="button"
-              className={`icon-button oral-timer-btn ${oralRunning ? "is-running" : ""}`}
-              disabled={revealed}
-              title={
-                oralRunning
-                  ? "暂停计时"
-                  : oralSeconds > 0
-                    ? "继续计时"
-                    : "开始计时"
-              }
-              aria-label={
-                oralRunning
-                  ? "暂停计时"
-                  : oralSeconds > 0
-                    ? "继续计时"
-                    : "开始计时"
-              }
-              onClick={() => setOralRunning((r) => !r)}
-            >
-              {oralRunning ? <Pause size={14} /> : <Play size={14} />}
-            </button>
-            {oralSeconds > 0 && !revealed && (
+            <span>{formatTimer(oralElapsedSeconds)} / 02:00</span>
+            {showOralTimerControls && !revealed && (
+              <button
+                type="button"
+                className={`icon-button oral-timer-btn ${oralRunning ? "is-running" : ""}`}
+                title={oralTimerLabel}
+                aria-label={oralTimerLabel}
+                onClick={() => setOralRunning((r) => !r)}
+              >
+                {oralRunning ? <Pause size={14} /> : <Play size={14} />}
+              </button>
+            )}
+            {showOralTimerControls && oralSeconds > 0 && !revealed && (
               <button
                 type="button"
                 className="icon-button oral-timer-btn"
@@ -1601,6 +1616,16 @@ export function QuestionReader({
               </button>
             )}
           </div>
+          <OralRecordingControls
+            recording={oralRecording}
+            revealed={revealed}
+            hasDraft={Boolean(answer.trim())}
+            onStart={() => {
+              setOralRunning(false);
+              void oralRecording.start();
+            }}
+            onApplyTranscript={applyOralTranscript}
+          />
           {!revealed && (
             <button
               type="button"
@@ -1628,11 +1653,7 @@ export function QuestionReader({
                   rows={3}
                   readOnly={revealed}
                   style={{ flex: "0 0 auto", minHeight: 84 }}
-                  onChange={(event) => {
-                    setAnswer(event.target.value);
-                    if (!savePracticeDraft(answerKey, event.target.value))
-                      toast.error("草稿暂时无法保存在浏览器中。");
-                  }}
+                  onChange={(event) => updatePracticeAnswer(event.target.value)}
                   onKeyDown={(event) => {
                     if (
                       event.key === "Enter" &&

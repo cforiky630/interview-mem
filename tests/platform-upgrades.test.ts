@@ -379,8 +379,11 @@ test("multi-scope workspace & deck AI tools, user isolation, and 400 tool fallba
             .sort(),
           [
             "find_duplicate_questions",
+            "get_concept",
             "get_question_detail",
+            "list_concept_folders",
             "list_workspace_overview",
+            "propose_concept_changes",
             "search_concepts",
             "search_questions",
           ],

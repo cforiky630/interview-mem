@@ -1,4 +1,5 @@
 export const AI_PROTOCOL = "openai-compatible";
+export const OPENAI_BASE_URL = "https://api.openai.com/v1";
 export const AI_PRESETS = [
   {
     id: "deepseek",
@@ -10,7 +11,7 @@ export const AI_PRESETS = [
   {
     id: "openai",
     name: "OpenAI",
-    baseUrl: "https://api.openai.com/v1",
+    baseUrl: OPENAI_BASE_URL,
     model: "",
     models: [] as readonly string[],
   },

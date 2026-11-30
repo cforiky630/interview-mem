@@ -348,6 +348,40 @@
   margin: 0;
 }
 
+.concept-mention-result {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 12px;
+  text-align: start;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--text);
+  background: var(--surface);
+}
+
+.concept-mention-result:hover,
+.concept-mention-result:focus-visible {
+  border-color: var(--border-accent);
+  background: var(--hover);
+}
+
+.concept-mention-result > span {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.concept-mention-result small,
+.concept-mention-result > svg {
+  flex-shrink: 0;
+  color: var(--muted);
+}
+
 .concept-action-btn {
   display: inline-flex;
   align-items: center;

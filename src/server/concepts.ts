@@ -264,6 +264,10 @@ export async function loadUserConceptSnapshotInTx(
   return recomputeConceptFolderState(rawFolders, rawConcepts);
 }
 
+export async function listConceptSnapshot(userId: string) {
+  return (await getDb()).transaction((tx) => loadUserConceptSnapshotInTx(tx, userId));
+}
+
 export async function listConcepts(userId: string): Promise<ConceptView[]> {
   const db = await getDb();
   const [folderRows, conceptRows] = await Promise.all([
@@ -436,6 +440,7 @@ export async function createConcept(
     color?: QuestionAnnotationColor;
     sourceQuestionId?: string | null;
   },
+  transaction?: DbTx,
 ): Promise<{ concept: ConceptView; folder: ConceptFolderView | null }> {
   const term = input.term.trim();
   const normalizedKey = normalizeConceptKey(term);
@@ -454,8 +459,7 @@ export async function createConcept(
     await accessibleQuestion(userId, sourceQuestionId);
   }
 
-  const db = await getDb();
-  return db.transaction(async (tx) => {
+  const create = async (tx: DbTx) => {
     await lockUserTree(tx, userId);
 
     const [folderRows, existingRows] = await Promise.all([
@@ -517,7 +521,8 @@ export async function createConcept(
           }
         : null,
     };
-  });
+  };
+  return transaction ? create(transaction) : (await getDb()).transaction(create);
 }
 
 export async function editConcept(
@@ -531,9 +536,9 @@ export async function editConcept(
     groupName?: string;
     color?: QuestionAnnotationColor;
   },
+  transaction?: DbTx,
 ): Promise<{ concept: ConceptView; folder: ConceptFolderView | null }> {
-  const db = await getDb();
-  return db.transaction(async (tx) => {
+  const edit = async (tx: DbTx) => {
     await lockUserTree(tx, userId);
 
     const [folderRows, existingRows] = await Promise.all([
@@ -634,15 +639,16 @@ export async function editConcept(
         ? { ...toRawConceptFolderView(createdFolder), count: 1, directCount: 1 }
         : null,
     };
-  });
+  };
+  return transaction ? edit(transaction) : (await getDb()).transaction(edit);
 }
 
 export async function deleteConcept(
   userId: string,
   id: string,
+  transaction?: DbTx,
 ): Promise<{ ok: true; id: string }> {
-  const db = await getDb();
-  return db.transaction(async (tx) => {
+  const remove = async (tx: DbTx) => {
     await lockUserTree(tx, userId);
 
     const deleted = await tx
@@ -656,8 +662,9 @@ export async function deleteConcept(
 
     await syncLinkedAnnotationsInTx(tx, userId, id, { unlink: true });
 
-    return { ok: true, id };
-  });
+    return { ok: true as const, id };
+  };
+  return transaction ? remove(transaction) : (await getDb()).transaction(remove);
 }
 
 export async function moveConceptsToFolder(

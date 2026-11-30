@@ -1,6 +1,7 @@
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { getDb } from "@/db";
 import {
+  conceptFolders,
   decks,
   questions,
   releases,
@@ -15,6 +16,7 @@ import {
 } from "@/lib/review-queue";
 import { ROOT_FOLDER_LABEL } from "@/lib/folders";
 import {
+  buildConceptFolderIndex,
   buildConceptSources,
   findConceptMatchesInText,
   normalizeConceptKey,
@@ -23,7 +25,12 @@ import { normalizeReleaseGroups } from "@/lib/subscriptions";
 import type { StoredCard } from "@/lib/types";
 import type { ProviderTool } from "./ai";
 import { AppError } from "./errors";
-import { linkedConceptAnnotationFilter, listConcepts } from "./concepts";
+import {
+  formatServerConceptFolderPath,
+  linkedConceptAnnotationFilter,
+  listConcepts,
+  listConceptSnapshot,
+} from "./concepts";
 import { accessibleQuestion } from "./workspace";
 import {
   buildServerFolderTree,
@@ -97,7 +104,7 @@ export const WORKSPACE_AI_TOOLS: ProviderTool[] = [
     function: {
       name: "search_concepts",
       description:
-        "按名称或别名检索用户的概念、释义和来源题。文件夹范围只返回与该文件夹题目有关联的概念。",
+        "按名称或别名检索用户概念及来源题。概念页默认搜索当前概念文件夹及子文件夹；在全局作用域可用空关键词浏览。资料文件夹作用域只返回与范围内题目关联的概念。",
       parameters: {
         type: "object",
         properties: {
@@ -106,6 +113,11 @@ export const WORKSPACE_AI_TOOLS: ProviderTool[] = [
             description: "概念名称、别名或包含多个概念名称的问题。",
           },
           limit: { type: "integer", minimum: 1, maximum: 8 },
+          offset: { type: "integer", minimum: 0 },
+          folderId: {
+            type: ["string", "null"],
+            description: "全局作用域可指定概念文件夹 ID，null 表示搜索全部概念。",
+          },
         },
         required: ["query"],
       },
@@ -192,6 +204,49 @@ export const WORKSPACE_AI_TOOLS: ProviderTool[] = [
     },
   },
 ];
+
+export const CONCEPT_READ_TOOLS: ProviderTool[] = [
+  {
+    type: "function",
+    function: {
+      name: "get_concept",
+      description: "按概念 ID 读取完整释义、别名、位置及来源题。修改释义前先读取。",
+      parameters: {
+        type: "object",
+        properties: { id: { type: "string" } },
+        required: ["id"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "list_concept_folders",
+      description: "查找概念库内的文件夹路径与 ID。可按名称或路径关键词筛选。",
+      parameters: {
+        type: "object",
+        properties: {
+          query: { type: "string" },
+          offset: { type: "integer", minimum: 0 },
+        },
+      },
+    },
+  },
+];
+
+export async function listAiConceptFolders(userId: string) {
+  const db = await getDb();
+  const folders = await db
+    .select({ id: conceptFolders.id, parentId: conceptFolders.parentId, title: conceptFolders.title })
+    .from(conceptFolders)
+    .where(eq(conceptFolders.userId, userId))
+    .orderBy(conceptFolders.title, conceptFolders.id);
+  const byId = new Map(folders.map((folder) => [folder.id, folder]));
+  return folders.map((folder) => ({
+    ...folder,
+    path: formatServerConceptFolderPath(byId, folder.id),
+  }));
+}
 
 function normalizeForSimilarity(value: string): string {
   return value
@@ -549,27 +604,38 @@ export async function loadScopedPool(
 async function searchScopedConcepts(
   userId: string,
   scope: "deck" | "workspace",
-  query: string,
-  limit: number,
   pool: ScopedPool["pool"],
+  { query = "", id, folderId, limit, offset = 0 }: {
+    query?: string;
+    id?: string;
+    folderId?: string | null;
+    limit: number;
+    offset?: number;
+  },
 ) {
   const key = normalizeConceptKey(query);
-  if (!key) return { matches: [], refs: [] };
-
-  const concepts = await listConcepts(userId);
+  let concepts;
+  if (folderId) {
+    const snapshot = await listConceptSnapshot(userId);
+    const subtree = buildConceptFolderIndex(snapshot.conceptFolders).subtreeIds(folderId);
+    concepts = snapshot.concepts.filter((concept) => subtree.has(concept.folderId));
+  } else {
+    concepts = await listConcepts(userId);
+  }
   const mentioned = new Set(
-    findConceptMatchesInText(query.normalize("NFKC"), concepts).map(
-      ({ concept }) => concept.id,
-    ),
+    key ? findConceptMatchesInText(query.normalize("NFKC"), concepts).map(({ concept }) => concept.id) : [],
   );
-  const candidates = concepts.filter(
-    (concept) =>
-      mentioned.has(concept.id) ||
-      [concept.term, ...concept.aliases].some((name) =>
-        normalizeConceptKey(name).includes(key),
-      ),
-  );
-  if (!candidates.length) return { matches: [], refs: [] };
+  const candidates = concepts
+    .filter((concept) => {
+      if (id) return concept.id === id;
+      return !key || mentioned.has(concept.id) ||
+        [concept.term, ...concept.aliases].some((name) => normalizeConceptKey(name).includes(key));
+    })
+    .sort((a, b) => Number(mentioned.has(b.id)) - Number(mentioned.has(a.id)));
+  const page = scope === "workspace"
+    ? candidates.slice(offset, offset + limit)
+    : candidates;
+  if (!page.length) return { matches: [], refs: [], nextOffset: null };
 
   const db = await getDb();
   const annotations = await db
@@ -581,31 +647,38 @@ async function searchScopedConcepts(
     .where(
       and(
         eq(studyCards.userId, userId),
-        linkedConceptAnnotationFilter(candidates.map((concept) => concept.id)),
+        linkedConceptAnnotationFilter(page.map((concept) => concept.id)),
       ),
     );
-  const sources = buildConceptSources(candidates, pool, annotations);
-  const matches = candidates
-    .filter((concept) => scope === "workspace" || sources.get(concept.id)?.size)
-    .sort((a, b) => Number(mentioned.has(b.id)) - Number(mentioned.has(a.id)))
-    .slice(0, limit)
-    .map((concept) => ({
-      id: concept.id,
-      term: concept.term,
-      aliases: concept.aliases,
-      definition: concept.definition.slice(0, 1200),
-      sources: Array.from(sources.get(concept.id)?.values() ?? [])
-        .slice(0, 3)
-        .map((question): ToolQuestionRef => ({
-          id: question.id,
-          title: question.title,
-          deckTitle: question.folderPath,
-        })),
-    }));
+  const sources = buildConceptSources(page, pool, annotations);
+  const inScope = scope === "workspace"
+    ? page
+    : candidates.filter((concept) => sources.get(concept.id)?.size);
+  const pageOfMatches = scope === "workspace" ? inScope : inScope.slice(offset, offset + limit);
+  const matches = pageOfMatches.map((concept) => ({
+    id: concept.id,
+    term: concept.term,
+    aliases: concept.aliases,
+    definition: id ? concept.definition : concept.definition.slice(0, 1200),
+    folderId: concept.folderId,
+    folderPath: concept.folderPath,
+    sources: Array.from(sources.get(concept.id)?.values() ?? [])
+      .slice(0, 3)
+      .map((question): ToolQuestionRef => ({
+        id: question.id,
+        title: question.title,
+        deckTitle: question.folderPath,
+      })),
+  }));
   const refs = new Map(
     matches.flatMap((match) => match.sources.map((ref) => [ref.id, ref] as const)),
   );
-  return { matches, refs: [...refs.values()].slice(0, 8) };
+  const total = scope === "workspace" ? candidates.length : inScope.length;
+  return {
+    matches,
+    refs: [...refs.values()].slice(0, 8),
+    nextOffset: offset + limit < total ? offset + limit : null,
+  };
 }
 
 export async function executeWorkspaceTool(
@@ -615,6 +688,7 @@ export async function executeWorkspaceTool(
   name: string,
   rawArgs: string,
   cachedPool?: Promise<ScopedPool>,
+  conceptFolderId?: string | null,
 ): Promise<{
   output: unknown;
   label: string;
@@ -730,10 +804,40 @@ export async function executeWorkspaceTool(
 
   const getPool = () => cachedPool ?? loadScopedPool(userId, scope, deckId);
 
+  const offset = typeof args.offset === "number" && Number.isSafeInteger(args.offset)
+    ? Math.max(0, args.offset)
+    : 0;
+  if (scope === "workspace" && name === "list_concept_folders") {
+    const query = typeof args.query === "string" ? args.query.trim().toLowerCase().slice(0, 120) : "";
+    const folders = (await listAiConceptFolders(userId)).filter((folder) => folder.path.toLowerCase().includes(query));
+    return {
+      output: {
+        folders: folders.slice(offset, offset + 30),
+        nextOffset: offset + 30 < folders.length ? offset + 30 : null,
+      },
+      label: "读取概念文件夹",
+      refs: [],
+    };
+  }
+
+  if (scope === "workspace" && name === "get_concept") {
+    const id = typeof args.id === "string" ? args.id.trim() : "";
+    if (!id || id.length > 120) {
+      return { output: { error: "请提供检索得到的概念 ID。" }, label: "读取概念详情", refs: [] };
+    }
+    const { pool } = await getPool();
+    const { matches, refs } = await searchScopedConcepts(userId, scope, pool, { id, limit: 1 });
+    return {
+      output: matches[0] ? { concept: matches[0] } : { error: "找不到此概念。" },
+      label: "读取概念详情",
+      refs,
+    };
+  }
+
   if (name === "search_concepts") {
     const query =
       typeof args.query === "string" ? args.query.trim().slice(0, 4000) : "";
-    if (!query) {
+    if (!query && scope === "deck") {
       return { output: { matches: [] }, label: "请输入概念关键词", refs: [] };
     }
     const limit =
@@ -741,16 +845,23 @@ export async function executeWorkspaceTool(
         ? Math.max(1, Math.min(8, args.limit))
         : 5;
     const { pool } = await getPool();
-    const { matches, refs } = await searchScopedConcepts(
+    let folderId;
+    if (scope === "workspace") {
+      folderId = args.folderId === null
+        ? null
+        : (typeof args.folderId === "string" ? args.folderId.trim().slice(0, 120) : "") || conceptFolderId;
+    }
+    const { matches, refs, nextOffset } = await searchScopedConcepts(
       userId,
       scope,
-      query,
-      limit,
       pool,
+      { query, limit, folderId, offset },
     );
     return {
-      output: { matches },
-      label: matches.length ? `已检索到 ${matches.length} 条概念` : "未检索到匹配概念",
+      output: { matches, ...(nextOffset === null ? {} : { nextOffset }) },
+      label: matches.length
+        ? `已检索到 ${matches.length} 条概念`
+        : "未检索到匹配概念",
       refs,
     };
   }
@@ -997,6 +1108,7 @@ export async function buildFallbackScopeSummary(
   deckId: string | null,
   cachedPool?: Promise<ScopedPool>,
   query = "",
+  conceptFolderId?: string | null,
 ) {
   const { pool, deckRows } = await (cachedPool ??
     loadScopedPool(userId, scope, deckId));
@@ -1011,13 +1123,18 @@ export async function buildFallbackScopeSummary(
       tags: q.tags,
       needsEditing: q.needsEditing,
     }));
-  const { matches, refs } = await searchScopedConcepts(
+  let { matches, refs } = await searchScopedConcepts(
     userId,
     scope,
-    query,
-    4,
     pool,
+    { query, limit: 4, folderId: conceptFolderId },
   );
+  if (!matches.length && conceptFolderId !== undefined) {
+    ({ matches, refs } = await searchScopedConcepts(userId, scope, pool, {
+      limit: 4,
+      folderId: conceptFolderId,
+    }));
+  }
   const summary = JSON.stringify({
     scope,
     totalInScope: pool.length,

@@ -2471,6 +2471,13 @@ function WorkspaceApp({ sessionId }: { sessionId: string }) {
               ? data.decks.find((d) => d.id === activeDeckId)
               : undefined
           }
+          conceptFolderId={
+            view === "concepts"
+              ? data.conceptFolders?.some((folder) => folder.id === conceptFolderId)
+                ? conceptFolderId
+                : null
+              : undefined
+          }
           mode={aiMode}
           allowDock
           hidden={aiHiddenInReview}

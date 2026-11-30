@@ -1,14 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { body, route } from "@/server/api";
-import {
-  MAX_CONCEPTS,
-  MAX_CONCEPT_ALIASES,
-  MAX_CONCEPT_ALIAS_LENGTH,
-  MAX_CONCEPT_DEFINITION_LENGTH,
-  MAX_CONCEPT_GROUP_LENGTH,
-  MAX_CONCEPT_TERM_LENGTH,
-} from "@/lib/concepts";
+import { MAX_CONCEPTS, MAX_CONCEPT_GROUP_LENGTH } from "@/lib/concepts";
 import { MAX_FOLDER_TITLE_LENGTH } from "@/lib/folders";
 import {
   createConcept,
@@ -27,47 +20,29 @@ import {
   renameConceptGroup,
 } from "@/server/concepts";
 import { withWorkspaceEtag } from "@/server/workspace";
+import {
+  conceptAliasesSchema as aliasesSchema,
+  conceptDefinitionSchema as definitionSchema,
+  conceptFolderIdSchema as folderIdSchema,
+  conceptIdSchema,
+  conceptTermSchema as termSchema,
+} from "@/server/concept-fields";
 
 export const runtime = "nodejs";
 
 const colorSchema = z.enum(["accent", "amber", "sky", "rose"]);
 const folderColorSchema = z.enum(["sage", "blue", "sand", "rose"]);
 const conflictStrategySchema = z.enum(["abort", "merge", "keepBoth"]);
-const conceptIdSchema = z.string().trim().min(1, "缺少概念标识。").max(120);
-const folderIdSchema = z.string().trim().min(1, "缺少文件夹标识。").max(120);
 const folderTitleSchema = z
   .string()
   .trim()
   .min(1, "请输入文件夹名称。")
   .max(MAX_FOLDER_TITLE_LENGTH, `文件夹名称最多 ${MAX_FOLDER_TITLE_LENGTH} 个字符。`);
 
-const termSchema = z
-  .string()
-  .trim()
-  .min(1, "请输入概念名称。")
-  .max(MAX_CONCEPT_TERM_LENGTH, `概念名称最多 ${MAX_CONCEPT_TERM_LENGTH} 字。`);
-const definitionSchema = z
-  .string()
-  .trim()
-  .min(1, "请输入概念释义。")
-  .max(
-    MAX_CONCEPT_DEFINITION_LENGTH,
-    `概念释义最多 ${MAX_CONCEPT_DEFINITION_LENGTH} 字。`,
-  );
 const groupNameSchema = z
   .string()
   .trim()
   .max(MAX_CONCEPT_GROUP_LENGTH, `分组名称最多 ${MAX_CONCEPT_GROUP_LENGTH} 字。`);
-const aliasesSchema = z
-  .array(
-    z
-      .string()
-      .trim()
-      .min(1, "别名不能为空。")
-      .max(MAX_CONCEPT_ALIAS_LENGTH, `单个别名最多 ${MAX_CONCEPT_ALIAS_LENGTH} 字。`),
-  )
-  .max(MAX_CONCEPT_ALIASES, `最多添加 ${MAX_CONCEPT_ALIASES} 个别名。`);
-
 const schema = z.discriminatedUnion("action", [
   z.object({
     action: z.literal("create"),

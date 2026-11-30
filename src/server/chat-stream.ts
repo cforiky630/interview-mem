@@ -4,6 +4,7 @@ import type { ProviderToolCall } from "@/server/ai";
 import { MAX_REVIEW_ANSWER_LENGTH } from "@/lib/review-queue";
 import type { ChatMessageMeta, ChatToolStep } from "@/lib/types";
 import type { ToolQuestionRef } from "@/server/ai-tools";
+import { conceptFolderIdSchema } from "./concept-fields";
 
 export const TERMINAL_FINISH_REASONS = new Set([
   "stop",
@@ -20,6 +21,7 @@ export const chatBodySchema = z.object({
   questionId: z.string().uuid().optional(),
   questionRevision: z.number().int().positive().optional(),
   deckId: deckIdSchema.optional(),
+  conceptFolderId: conceptFolderIdSchema.nullable().optional(),
   conversationId: z.string().uuid().optional(),
   message: z.string().trim().min(1).max(4000),
   quote: z.string().max(5000).default(""),

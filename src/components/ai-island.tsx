@@ -31,6 +31,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/lib/client";
+import { buildConceptFolderIndex } from "@/lib/concepts";
 import { createUuid } from "@/lib/utils";
 import { getDeviceProfile, useDeviceProfile } from "@/lib/device-profile";
 import {
@@ -56,6 +57,8 @@ import {
   type NoteUpdated,
 } from "@/lib/drafts";
 import type {
+  ChatConceptApproval,
+  ChatConceptDecision,
   ChatEdit,
   ChatMessage,
   Conversation,
@@ -71,6 +74,7 @@ const AiReaderDialog = dynamic(
 import { AiSaveDialog, type AiSaveTarget } from "./ai-save-dialog";
 import { ReasoningDisclosure, ScopeLauncher } from "./ai-scope-launcher";
 import { ChatEditCard, chatEditState } from "./chat-edit-card";
+import { ConceptApprovalCard } from "./concept-approval-card";
 import { Markdown } from "./markdown";
 import { Button } from "./ui/button";
 import { useDiscretePresence } from "./use-discrete-presence";
@@ -91,6 +95,7 @@ export type AiStreamSession = {
   label: string;
   questionId?: string;
   deckId?: string;
+  conceptFolderId?: string | null;
   status: "streaming" | "completed";
 };
 
@@ -126,6 +131,7 @@ export function AiIsland({
   data,
   question,
   activeDeck,
+  conceptFolderId,
   mode,
   allowDock = false,
   hidden = false,
@@ -143,6 +149,7 @@ export function AiIsland({
   data: Workspace;
   question?: QuestionView;
   activeDeck?: DeckView;
+  conceptFolderId?: string | null;
   mode: AiIslandMode;
   allowDock?: boolean;
   hidden?: boolean;
@@ -280,12 +287,23 @@ export function AiIsland({
     data.user.id,
     question?.id,
     contextDeck?.id,
+    conceptFolderId,
   );
   latestScopeKeyRef.current = scopeKey;
 
   const displayScope: AiScope = streamSession
     ? streamSession.scope
     : effectiveScope;
+  const displayConceptFolderId = displayScope === "workspace"
+    ? streamSession ? streamSession.conceptFolderId : conceptFolderId
+    : undefined;
+  const conceptIndex = useMemo(
+    () => buildConceptFolderIndex(data.conceptFolders ?? []),
+    [data.conceptFolders],
+  );
+  const displayConceptPath = displayConceptFolderId === undefined
+    ? null
+    : conceptIndex.pathOf(displayConceptFolderId);
   const displayQuestion: QuestionView | undefined = streamSession
     ? streamSession.scope === "question" && streamSession.questionId
       ? data.questions.find((q) => q.id === streamSession.questionId)
@@ -303,10 +321,10 @@ export function AiIsland({
   );
 
   useEffect(() => {
-    if (displayScope === "question") {
+    if (displayScope === "question" || displayConceptFolderId !== undefined) {
       setScopedView("chat");
     }
-  }, [displayScope]);
+  }, [displayScope, displayConceptFolderId]);
 
   useEffect(() => {
     onBusyChange?.(busy);
@@ -403,10 +421,11 @@ export function AiIsland({
       setError("");
       return;
     }
-    loadedTargetRef.current = {
+    const loadTarget = {
       key: scopeKey,
       userId: data.user.id,
     };
+    loadedTargetRef.current = loadTarget;
     loadAbort.current?.abort();
     setThreads([]);
     setActiveId(null);
@@ -425,15 +444,17 @@ export function AiIsland({
       { userId: data.user.id, signal: controller.signal },
     )
       .then((rows) => {
-        if (!controller.signal.aborted) {
+        if (!controller.signal.aborted && loadedTargetRef.current === loadTarget) {
           setThreads(rows);
         }
       })
       .catch((e) => {
         if (
           !controller.signal.aborted &&
+          loadedTargetRef.current === loadTarget &&
           !(e instanceof DOMException && e.name === "AbortError")
         ) {
+          loadedTargetRef.current = { key: "", userId: data.user.id };
           setError(e.message);
         }
       })
@@ -447,6 +468,10 @@ export function AiIsland({
       controller.abort();
       if (loadAbort.current === controller) {
         loadAbort.current = null;
+        // 未完成的历史加载不能阻止同一上下文重新读取。
+        if (loadedTargetRef.current === loadTarget) {
+          loadedTargetRef.current = { key: "", userId: data.user.id };
+        }
       }
       setLoading(false);
     };
@@ -548,8 +573,10 @@ export function AiIsland({
     targetScope = displayScope,
     targetQuestionId = displayQuestion?.id,
     targetDeckId = displayDeck?.id,
+    targetConceptFolderId = displayConceptFolderId,
   ) {
-    if (!text.trim() || inFlight.current || !data.settings.hasKey) return;
+    if (!text.trim() || inFlight.current || editInFlight.current || !data.settings.hasKey)
+      return;
     if (targetScope === "question" && !targetQuestionId) return;
     if (targetScope === "deck" && !targetDeckId) return;
 
@@ -558,6 +585,7 @@ export function AiIsland({
       data.user.id,
       targetQuestionId,
       targetDeckId,
+      targetConceptFolderId,
     );
     const targetLabel =
       targetScope === "question"
@@ -565,7 +593,9 @@ export function AiIsland({
           "当前题目")
         : targetScope === "deck"
           ? (data.decks.find((d) => d.id === targetDeckId)?.title ?? "当前文件夹")
-          : "全局资料工作区";
+          : targetConceptFolderId !== undefined
+            ? conceptIndex.pathOf(targetConceptFolderId)
+            : "全局资料工作区";
     const controller = new AbortController();
     abort.current = controller;
     inFlight.current = true;
@@ -581,6 +611,7 @@ export function AiIsland({
       label: targetLabel,
       questionId: targetQuestionId,
       deckId: targetDeckId,
+      conceptFolderId: targetConceptFolderId,
       status: "streaming",
     });
     setBusy(true);
@@ -621,6 +652,9 @@ export function AiIsland({
             : {}),
           ...(targetScope === "deck" && targetDeckId
             ? { deckId: targetDeckId }
+            : {}),
+          ...(targetScope === "workspace" && targetConceptFolderId !== undefined
+            ? { conceptFolderId: targetConceptFolderId }
             : {}),
           ...(conversationId ? { conversationId } : {}),
           message: text.trim(),
@@ -834,6 +868,7 @@ export function AiIsland({
             label: targetLabel,
             questionId: targetQuestionId,
             deckId: targetDeckId,
+            conceptFolderId: targetConceptFolderId,
             status: "completed",
           });
         } else {
@@ -983,6 +1018,37 @@ export function AiIsland({
         });
         if (result) toast.success("已更新文件夹信息");
       }
+    } finally {
+      editInFlight.current = false;
+      setApplying(null);
+    }
+  }
+
+  async function decideConceptProposal(
+    messageId: string,
+    decision: ChatConceptDecision,
+  ) {
+    if (inFlight.current || editInFlight.current) return false;
+    editInFlight.current = true;
+    setApplying(messageId);
+    try {
+      const result = await mutate(
+        "/api/chat/concept-approval",
+        { messageId, decision },
+        { throwOnCodes: ["CONCEPT_APPROVAL_STALE", "CONCEPT_APPROVAL_RESOLVED", "CONCEPT_EXISTS"] },
+      );
+      const approval = result?.approval as ChatConceptApproval | undefined;
+      if (!approval) return false;
+      const update = (message: ChatMessage) => message.id === messageId
+        ? { ...message, conceptApproval: approval }
+        : message;
+      setItems((current) => current.map(update));
+      setThreads((current) => current.map((thread) => ({
+        ...thread,
+        messages: thread.messages.map(update),
+      })));
+      toast.success(approval.status === "applied" ? "概念变更已执行" : "已拒绝概念变更");
+      return true;
     } finally {
       editInFlight.current = false;
       setApplying(null);
@@ -1460,7 +1526,7 @@ export function AiIsland({
           </div>
         )}
 
-        {displayScope !== "question" && (
+        {displayScope !== "question" && !displayConceptPath && (
           <div className="ai-scope-subtabs" role="tablist" aria-label="资料助手视图">
             <button
               type="button"
@@ -1485,7 +1551,7 @@ export function AiIsland({
           </div>
         )}
 
-        {displayScope !== "question" && scopedView === "launcher" ? (
+        {displayScope !== "question" && !displayConceptPath && scopedView === "launcher" ? (
           <ScopeLauncher
             key={displayScope === "deck" ? (displayDeck?.id ?? "deck") : "workspace"}
             scope={displayScope}
@@ -1503,12 +1569,14 @@ export function AiIsland({
                   ? displayQuestion.title
                   : displayScope === "deck" && displayDeck
                     ? displayDeck.title
-                    : "全部资料"
+                    : displayConceptPath ?? "全部资料"
               }
             >
               <span className="ai-context-icon" aria-hidden="true">
                 {displayScope === "question" ? (
                   <FileText size={13} />
+                ) : displayConceptPath ? (
+                  <BookOpen size={13} />
                 ) : displayScope === "deck" ? (
                   <Folder size={13} />
                 ) : (
@@ -1520,7 +1588,7 @@ export function AiIsland({
                   ? displayQuestion.title
                   : displayScope === "deck" && displayDeck
                     ? displayDeck.title
-                    : "全局资料工作区"}
+                    : displayConceptPath ?? "全局资料工作区"}
               </strong>
               {displayScope === "question" &&
                 displayQuestion?.answer.trim() &&
@@ -1656,7 +1724,9 @@ export function AiIsland({
                       ? "哪里没想明白？"
                       : displayScope === "deck"
                         ? "梳理当前文件夹"
-                        : "盘点全部资料"}
+                        : displayConceptPath
+                          ? "整理概念"
+                          : "盘点全部资料"}
                   </h3>
                   <p>
                     {displayScope === "question" && displayQuestion
@@ -1665,7 +1735,9 @@ export function AiIsland({
                         : "围绕本题提问，也可以划选正文追问。"
                       : displayScope === "deck" && displayDeck
                         ? `围绕「${displayDeck.title}」查找内容、排查重复或安排复习。`
-                        : "跨文件夹查重、梳理知识结构，或安排今天的复习顺序。"}
+                        : displayConceptPath
+                          ? "查找释义和来源题，或提出概念变更供你审批。"
+                          : "跨文件夹查重、梳理知识结构，或安排今天的复习顺序。"}
                   </p>
                   {data.settings.hasKey ? (
                     <div className="prompt-suggestions">
@@ -1681,7 +1753,12 @@ export function AiIsland({
                               "排查当前文件夹中可能重复或相似的内容",
                               "挑出待复习和待完善的内容，排出优先级",
                             ]
-                          : [
+                          : displayConceptPath
+                            ? [
+                              "梳理当前范围的概念和相关题目",
+                              "找出释义可补充的概念，给我整理建议",
+                            ]
+                            : [
                               "盘点全部资料分布，目前哪些方向急需复习？",
                               "排查全部资料中的重复项或高度相似卡片",
                               "结合待完善内容，帮我定今天的整理计划",
@@ -1802,8 +1879,16 @@ export function AiIsland({
                         />
                       );
                     })}
+                  {message.role === "assistant" && message.conceptApproval && (
+                    <ConceptApprovalCard
+                      approval={message.conceptApproval}
+                      busy={busy || applying !== null}
+                      onDecision={(decision) => decideConceptProposal(message.id, decision)}
+                    />
+                  )}
                   {message.role === "assistant" &&
                     message.content &&
+                    !message.conceptApproval &&
                     !busy && (
                       <div className="message-actions">
                         {(!message.edits?.length ||
@@ -1894,7 +1979,9 @@ export function AiIsland({
                           : "围绕本题或划选内容追问…"
                         : displayScope === "deck"
                           ? "查重、归纳考点或安排本文件夹复习…"
-                          : "在全部资料中搜索、查重或制定复习计划…"
+                          : displayConceptPath
+                            ? "查询或整理当前范围的概念…"
+                            : "在全部资料中搜索、查重或制定复习计划…"
                   }
                   value={input}
                   onChange={(e) => setInput(e.target.value)}

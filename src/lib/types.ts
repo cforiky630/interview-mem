@@ -316,10 +316,26 @@ export type ChatQuestionReference = {
   title: string;
   deckTitle: string;
 };
+export type ChatConceptFields = Pick<
+  ConceptView,
+  "term" | "definition" | "aliases" | "folderId" | "folderPath"
+>;
+type ChatConceptSnapshot = ChatConceptFields & { updatedAt: string };
+export type ChatConceptChange =
+  | { action: "create"; after: ChatConceptFields }
+  | { action: "edit"; id: string; before: ChatConceptSnapshot; after: ChatConceptFields; annotations?: { count: number; digest: string } }
+  | { action: "delete"; id: string; before: ChatConceptSnapshot; annotations?: { count: number; digest: string } };
+export type ChatConceptDecision = "approve" | "reject";
+export type ChatConceptApproval = {
+  status: "pending" | "applied" | "rejected";
+  changes: ChatConceptChange[];
+  decidedAt?: string;
+};
 export type ChatMessageMeta = {
   reasoning?: string;
   toolSteps?: ChatToolStep[];
   references?: ChatQuestionReference[];
+  conceptApproval?: ChatConceptApproval;
 };
 export type ChatMessage = {
   id: string;
@@ -329,6 +345,7 @@ export type ChatMessage = {
   reasoning?: string;
   toolSteps?: ChatToolStep[];
   references?: ChatQuestionReference[];
+  conceptApproval?: ChatConceptApproval;
   createdAt: string;
 };
 export type ConversationScope = "question" | "deck" | "workspace";

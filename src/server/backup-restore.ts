@@ -156,6 +156,7 @@ const chatEditBackupSchema = z.discriminatedUnion("target", [
   }),
 ]);
 
+// 只恢复对话展示字段，概念审批由当前账号在对话中重新发起。
 const chatMessageMetaBackupSchema = z.object({
   reasoning: z.string().max(200_000).optional(),
   toolSteps: z
