@@ -420,29 +420,9 @@
   gap: 8px;
 }
 
-.settings-row-control input {
-  border: 1px solid var(--border-control);
-  border-radius: var(--radius-sm);
-  background-color: var(--surface-recessed);
-  box-shadow: var(--shadow-inset);
-  color: var(--text);
-  line-height: 1.35;
-  transition:
-    background-color var(--dur-fast) ease,
-    border-color var(--dur-fast) ease,
-    box-shadow var(--dur-fast) ease;
-}
-
-.settings-row-control input:focus {
-  background-color: var(--focus-surface);
-  border-color: var(--border-accent);
-  box-shadow: var(--shadow-focus);
-  outline: none;
-}
-
-.settings-row-control input[type="number"] {
+.settings-row-control input:where([type="number"]) {
   width: 88px;
-  min-height: 36px;
+  min-height: var(--field-min-height, 36px);
   padding: 5px 10px;
   font-size: 0.85rem;
   text-align: right;
@@ -452,7 +432,7 @@
 .settings-row-control select {
   min-width: 196px;
   max-width: 284px;
-  min-height: 36px;
+  min-height: var(--field-min-height, 36px);
   padding: 5px 32px 5px 10px;
   font-size: 0.85rem;
 }

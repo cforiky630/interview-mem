@@ -1,13 +1,14 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
-import { eq } from "drizzle-orm";
+import { eq, inArray, sql } from "drizzle-orm";
 import type { Workspace, WorkspaceSyncResponse } from "../src/lib/types";
 import { formatThreadLabel } from "../src/lib/ai-quote";
 import { parseRouteFromSearch } from "../src/lib/navigation";
 import {
   applyLocalWorkspacePatch,
   applyWorkspaceChanges,
+  applyWorkspaceFavorites,
   detailCoversWorkspaceState,
 } from "../src/components/use-workspace-sync";
 
@@ -222,6 +223,44 @@ test("short questions keep first views and later library windows bounded without
   assert.ok("workspace" in refreshed);
   assert.equal(refreshed.workspace.preview?.kind, "library");
   assert.equal(refreshed.workspace.questions.length, 40);
+});
+
+test("favorite previews update immediately and do not double-count the server acknowledgment", async () => {
+  const owner = await account();
+  const id = randomUUID();
+  await db.insert(schema.questions).values({
+    id,
+    ownerId: owner.id,
+    title: "Favorite fixture",
+    answer: "Answer",
+    contentHash: "favorite-fixture",
+  });
+  await db.insert(schema.studyCards).values({
+    userId: owner.id,
+    questionId: id,
+    favorite: true,
+  });
+  const { workspace } = await snapshot(owner, "?view=library&quick=favorites");
+  const latestIntent = new Map([[id, false]]);
+  const optimistic = applyWorkspaceFavorites(workspace, latestIntent);
+  assert.ok(workspace.preview?.kind === "library");
+  assert.equal(workspace.preview.library.favorites, 1);
+  assert.equal(workspace.questions[0].favorite, true);
+  assert.ok(optimistic.preview?.kind === "library");
+  assert.equal(optimistic.preview.library.favorites, 0);
+  assert.equal(optimistic.preview.library.total, 0);
+  assert.equal(optimistic.questions[0].favorite, false);
+  assert.equal(applyWorkspaceFavorites(workspace, new Map()), workspace);
+
+  const confirmed = applyLocalWorkspacePatch(
+    workspace,
+    "/api/questions",
+    { action: "favorite", id, favorite: false },
+    { favorite: false },
+  );
+  assert.deepEqual(confirmed, optimistic);
+  assert.ok(confirmed);
+  assert.equal(applyWorkspaceFavorites(confirmed, latestIntent), confirmed);
 });
 
 test("legacy question IDs open and a late detail cannot clobber an observed newer note or stale validation", async () => {
@@ -887,6 +926,93 @@ test("release consumers read summaries or reuse the exact snapshot, and chat loa
     ),
   );
   assert.deepEqual(await blocked.json(), []);
+});
+
+test("a rejected nested release rolls back the batch and reports the failing folder", async (t) => {
+  const owner = await account();
+  await snapshot(owner);
+  async function createFolder(title: string, parentId: string | null) {
+    const response = await decks.POST(
+      request(
+        "/api/decks",
+        owner,
+        { action: "create", title, parentId },
+        syncHeaders,
+      ),
+    );
+    assert.equal(response.status, 200, await response.clone().text());
+    return (await response.json()).id as string;
+  }
+  const blockedTitle = "Rejected release fixture";
+  const parentId = await createFolder("Parent release fixture", null);
+  const childId = await createFolder(blockedTitle, parentId);
+  const answer = "A private test answer outside error diagnostics.";
+  const question = await questions.POST(
+    request(
+      "/api/questions",
+      owner,
+      { action: "create", deckId: childId, title: "Fixture question", answer },
+      syncHeaders,
+    ),
+  );
+  assert.equal(question.status, 200, await question.clone().text());
+
+  const publish = () =>
+    decks.POST(
+      request(
+        "/api/decks",
+        owner,
+        {
+          action: "batchPublish",
+          items: [childId, parentId].map((deckId) => ({
+            deckId,
+            expectedVersion: 0,
+          })),
+        },
+        syncHeaders,
+      ),
+    );
+  const log = t.mock.method(console, "error", () => {});
+  await db.execute(sql`alter table ${schema.releases} add constraint reject_fixture_release
+    check (title <> 'Rejected release fixture')`);
+  try {
+    const response = await publish();
+    assert.equal(response.status, 500);
+    const result = await response.json();
+    assert.equal(result.code, "BATCH_PUBLISH_FAILED");
+    assert.ok(result.error.includes(blockedTitle));
+    assert.match(result.details.reference, /^[0-9a-f]{8}$/);
+    assert.ok(result.error.includes(result.details.reference));
+    assert.ok(!result.error.includes(answer));
+    assert.equal(log.mock.callCount(), 1);
+    const [message, entry] = log.mock.calls[0].arguments as unknown[];
+    assert.equal(message, "Batch publish failed");
+    const { errorType, ...context } = entry as Record<string, unknown>;
+    assert.equal(typeof errorType, "string");
+    assert.deepEqual(context, {
+      reference: result.details.reference,
+      selected: 2,
+      stage: "folder",
+      sqlState: "23514",
+    });
+    assert.deepEqual(
+      await db
+        .select({ deckId: schema.releases.deckId })
+        .from(schema.releases)
+        .where(inArray(schema.releases.deckId, [parentId, childId])),
+      [],
+    );
+  } finally {
+    await db.execute(
+      sql`alter table ${schema.releases} drop constraint reject_fixture_release`,
+    );
+  }
+  const retry = await publish();
+  assert.equal(retry.status, 200, await retry.clone().text());
+  assert.deepEqual(
+    (await retry.json()).results.map((item: { deckId: string }) => item.deckId),
+    [parentId, childId],
+  );
 });
 
 test("100 imported or moved items use one statement per batch, and time zone rebuild preserves exact totals", async () => {

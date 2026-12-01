@@ -28,6 +28,7 @@ import {
   FolderPlus,
   Globe,
   Link2,
+  Loader2,
   PenLine,
   Play,
   RotateCcw,
@@ -101,6 +102,7 @@ import { useDiscretePresence } from "./use-discrete-presence";
 
 export type LibraryProps = {
   data: Workspace;
+  loading?: boolean;
   folderId: string | null;
   quickView: LibraryQuickView | null;
   subGroupId: string | null;
@@ -151,6 +153,7 @@ const QUICK_VIEW_TITLES: Record<LibraryQuickView, string> = {
 
 export function Library({
   data,
+  loading = false,
   folderId,
   quickView,
   subGroupId,
@@ -201,7 +204,9 @@ export function Library({
   const [listLimit, setListLimit] = useState(WORKSPACE_PAGE_SIZE);
   const loadingMore = useRef(false);
   const listEnd = useRef<HTMLButtonElement>(null);
-  const awaitingIndex = Boolean(preview && (deferredSearch || activeTag || sortBy !== "name"));
+  const awaitingIndex = Boolean(
+    !loading && preview && (deferredSearch || activeTag || sortBy !== "name"),
+  );
   useEffect(() => {
     if (awaitingIndex) void loadWorkspaceIndex();
   }, [awaitingIndex, loadWorkspaceIndex]);
@@ -403,6 +408,8 @@ export function Library({
   // - Browse mode: direct current-level items only (or direct group items inside subscription)
   const { visibleQuestions, availableTags, isSearching } = useMemo(() => {
     const isSearch = Boolean(deferredSearch || activeTag);
+    if (loading)
+      return { visibleQuestions: [], availableTags: [], isSearching: isSearch };
     const terms = deferredSearch.split(/\s+/).filter(Boolean);
 
     let pool: QuestionView[];
@@ -469,6 +476,7 @@ export function Library({
       isSearching: isSearch,
     };
   }, [
+    loading,
     data.questions,
     quickView,
     recentIds,
@@ -490,7 +498,10 @@ export function Library({
     () => visibleQuestions.map((q) => q.id),
     [visibleQuestions],
   );
-  const hasMore = !awaitingIndex && (preview?.library.total ?? visibleQuestions.length) > listLimit;
+  const hasMore =
+    !loading &&
+    !awaitingIndex &&
+    (preview?.library.total ?? visibleQuestions.length) > listLimit;
   const showMore = useCallback(async () => {
     if (loadingMore.current) return;
     loadingMore.current = true;
@@ -969,7 +980,7 @@ export function Library({
             </div>
           </div>
 
-          {!quickView && (
+          {!loading && !quickView && (
             <div className="library-pane-actions">
               {folderPracticeStats.sessionReady > 0 && (
                 <Button
@@ -1100,7 +1111,7 @@ export function Library({
         </header>
 
         {/* Subscription update banner */}
-        {!quickView && isSubscriptionView && activeDeck?.pendingUpdate && (
+        {!loading && !quickView && isSubscriptionView && activeDeck?.pendingUpdate && (
           <div className="sub-update-banner" role="status">
             <div>
               <strong>
@@ -1141,7 +1152,11 @@ export function Library({
         )}
 
         {/* Special quick views: Duplicates & Trash */}
-        {quickView === "duplicates" ? (
+        {loading ? (
+          <div className="view-loading" role="status" aria-label="正在读取资料">
+            <Loader2 className="spin" size={20} />
+          </div>
+        ) : quickView === "duplicates" ? (
           <DuplicatesView
             questions={data.questions}
             mutate={mutate}

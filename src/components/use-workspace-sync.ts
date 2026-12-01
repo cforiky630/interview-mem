@@ -1,5 +1,5 @@
 "use client";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { api, RequestError, type WorkspaceMutate } from "@/lib/client";
 import { recomputeConceptFolderState } from "@/lib/concepts";
@@ -139,6 +139,41 @@ function upsertById<T extends { id: string }>(
   const next = [...list];
   next[idx] = item;
   return next;
+}
+
+export function applyWorkspaceFavorites(
+  workspace: Workspace,
+  favorites: ReadonlyMap<string, boolean>,
+): Workspace {
+  if (!favorites.size) return workspace;
+  let changed = false;
+  let countDelta = 0;
+  const questions = workspace.questions.map((question) => {
+    const favorite = favorites.get(question.id);
+    if (favorite === undefined || question.favorite === favorite)
+      return question;
+    changed = true;
+    if (!question.archived) countDelta += favorite ? 1 : -1;
+    return { ...question, favorite };
+  });
+  if (!changed) return workspace;
+  const preview = workspace.preview;
+  if (!countDelta || preview?.kind !== "library")
+    return { ...workspace, questions };
+  return {
+    ...workspace,
+    questions,
+    preview: {
+      ...preview,
+      library: {
+        ...preview.library,
+        favorites: preview.library.favorites + countDelta,
+        total:
+          preview.library.total +
+          (preview.quick === "favorites" ? countDelta : 0),
+      },
+    },
+  };
 }
 
 function syncAnnotationsForConcept(
@@ -911,12 +946,7 @@ export function applyLocalWorkspacePatch(
     if (action === "favorite" && typeof body.favorite === "boolean") {
       const favorite =
         typeof result.favorite === "boolean" ? result.favorite : body.favorite;
-      return {
-        ...prev,
-        questions: prev.questions.map((q) =>
-          q.id === id && q.favorite !== favorite ? { ...q, favorite } : q,
-        ),
-      };
+      return applyWorkspaceFavorites(prev, new Map([[id, favorite]]));
     }
     if (
       action === "note" &&
@@ -1006,16 +1036,18 @@ export function applyLocalWorkspacePatch(
     if (
       action === "edit" &&
       typeof body.title === "string" &&
-      (typeof body.answer === "string" ||
-        typeof result.hasAnswer === "boolean") &&
       typeof result.revision === "number"
     ) {
+      const answer = typeof body.answer === "string" ? body.answer : undefined;
+      const hasAnswer = typeof result.hasAnswer === "boolean"
+        ? result.hasAnswer
+        : answer === undefined ? undefined : Boolean(answer.trim());
       const nextQuestions = prev.questions.map((q) =>
         q.id === id
           ? {
               ...q,
               title: body.title as string,
-              answer: typeof body.answer === "string" ? body.answer : q.answer,
+              answer: answer ?? q.answer,
               tags: Array.isArray(result.tags)
                 ? (result.tags as string[])
                 : q.tags,
@@ -1029,15 +1061,10 @@ export function applyLocalWorkspacePatch(
                 typeof result.majorRevision === "number"
                   ? result.majorRevision
                   : q.majorRevision,
-              needsEditing: !(typeof result.hasAnswer === "boolean"
-                ? result.hasAnswer
-                : (body.answer as string).trim()),
+              ...(hasAnswer === undefined ? {} : { needsEditing: !hasAnswer }),
               ...(prev.compact
                 ? {
-                    hasAnswer:
-                      typeof result.hasAnswer === "boolean"
-                        ? result.hasAnswer
-                        : Boolean((body.answer as string).trim()),
+                    hasAnswer: hasAnswer ?? hasQuestionAnswer(q),
                     duplicateKey:
                       typeof result.duplicateKey === "string"
                         ? result.duplicateKey
@@ -1382,6 +1409,15 @@ export function useWorkspaceSync(
   const firstLoad = useRef(true);
   const reconcile = useRef(false);
   const indexRequest = useRef<Promise<Workspace | null> | null>(null);
+  // Incoming workspace snapshots update the confirmed state while clicks are pending.
+  const favoriteWrites = useRef(new Map<string, boolean>());
+  const [favoriteOverrides, setFavoriteOverrides] = useState<
+    ReadonlyMap<string, boolean>
+  >(() => new Map());
+  const visibleData = useMemo(
+    () => (data ? applyWorkspaceFavorites(data, favoriteOverrides) : null),
+    [data, favoriteOverrides],
+  );
 
   useEffect(() => {
     const controller = new AbortController();
@@ -1531,6 +1567,7 @@ export function useWorkspaceSync(
         (question) => question.id === id,
       );
       if (!signal || signal.aborted || !before) return false;
+      const epoch = mutationEpoch.current;
       try {
         const detail = await api<QuestionDetail>(
           "/api/questions?id=" + encodeURIComponent(id),
@@ -1567,6 +1604,7 @@ export function useWorkspaceSync(
           groupId: latest.groupId,
           position: latest.position,
           favorite:
+            epoch !== mutationEpoch.current ||
             latest.favorite !== before.favorite
               ? latest.favorite
               : detail.favorite,
@@ -1620,6 +1658,15 @@ export function useWorkspaceSync(
       window.removeEventListener("online", onOnline);
       window.clearInterval(timer);
     };
+  }, [refresh]);
+
+  const reconcileWhenIdle = useCallback(() => {
+    if (
+      !pendingCount.current &&
+      !favoriteWrites.current.size &&
+      reconcile.current
+    )
+      void refresh(true);
   }, [refresh]);
 
   const mutate: WorkspaceMutate = useCallback(
@@ -1691,15 +1738,55 @@ export function useWorkspaceSync(
       } finally {
         pendingCount.current = Math.max(0, pendingCount.current - 1);
         setPending((n) => Math.max(0, n - 1));
-        if (!pendingCount.current && reconcile.current && !signal.aborted)
-          void refresh(true);
+        if (!signal.aborted) reconcileWhenIdle();
       }
     },
-    [loadQuestion, refresh, sessionId, setData],
+    [loadQuestion, reconcileWhenIdle, refresh, sessionId, setData],
+  );
+
+  const toggleFavorite = useCallback(
+    async (question: Pick<QuestionView, "id" | "favorite">) => {
+      const signal = lifetime.current?.signal;
+      if (!signal || signal.aborted) return;
+      const { id } = question;
+      const writes = favoriteWrites.current;
+      const queued = writes.get(id);
+      const current =
+        queued ??
+        dataRef.current?.questions.find((item) => item.id === id)?.favorite ??
+        question.favorite;
+      let favorite = !current;
+      writes.set(id, favorite);
+      setFavoriteOverrides(new Map(writes));
+      if (queued !== undefined) return;
+
+      try {
+        while (!signal.aborted) {
+          const result = await mutate("/api/questions", {
+            action: "favorite",
+            id,
+            favorite,
+          });
+          const latest = writes.get(id);
+          if (latest === undefined || latest === favorite) {
+            if (!result) reconcile.current = true;
+            return;
+          }
+          favorite = latest;
+        }
+      } finally {
+        writes.delete(id);
+        if (!signal.aborted) {
+          setFavoriteOverrides(new Map(writes));
+          reconcileWhenIdle();
+        }
+      }
+    },
+    [mutate, reconcileWhenIdle],
   );
 
   return {
-    data,
+    data: visibleData,
     setData,
     error,
     syncError,
@@ -1708,6 +1795,7 @@ export function useWorkspaceSync(
     lifetime,
     refresh,
     mutate,
+    toggleFavorite,
     loadQuestion,
     loadWorkspaceIndex,
     expandWorkspaceList,

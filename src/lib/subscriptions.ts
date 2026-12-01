@@ -6,6 +6,8 @@ import type {
 } from "./types";
 import { compareNaturalNames } from "./folders";
 
+export const MAX_BATCH_PUBLISH_DECKS = 50;
+
 export type ReleaseGroupSnapshot = {
   id: string;
   parentId?: string | null;

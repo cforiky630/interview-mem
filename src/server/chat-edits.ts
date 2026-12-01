@@ -16,6 +16,7 @@ const payloadSchema = z.object({
   deck: z.strictObject(deckFields).partial().optional(),
   note: z.strictObject(noteFields).optional(),
 });
+type ChatEditPayload = z.infer<typeof payloadSchema>;
 
 type EditableQuestion = Pick<
   QuestionView,
@@ -123,7 +124,7 @@ export function buildQuestionEditTools(ctx: ChatEditContext): ProviderTool[] {
       function: {
         name: PROPOSE_EDIT_TOOL_NAME,
         description:
-          "当用户明确要求优化、润色、重写、精简、补充、纠错或更新当前题目、参考答案、标签、个人笔记或所属文件夹时调用此工具提交完整修改草稿，界面会渲染一键应用卡片。无论处于第几轮对话，只要用户请求修改/优化资料，都必须调用此工具，切勿只输出纯文本让用户自行复制。",
+          "用户明确要求修改当前题目、参考答案、标签、个人笔记或所属文件夹时，用一次调用提交本轮所有变更字段。只改标题或标签时省略 answer。界面会展示草稿，交由用户应用。",
         parameters: {
           type: "object",
           additionalProperties: false,
@@ -137,6 +138,7 @@ export function buildQuestionEditTools(ctx: ChatEditContext): ProviderTool[] {
 export function chatEditInstructions(
   { question, deck, note }: ChatEditContext,
   snapshotRevision: number,
+  toolsAvailable = true,
 ) {
   const completeAnswer = question.answer.length <= CHAT_ANSWER_CONTEXT_LIMIT;
   const completeNote = !note || note.content.length <= CHAT_ANSWER_CONTEXT_LIMIT;
@@ -159,13 +161,25 @@ export function chatEditInstructions(
         }
       : null,
   };
+  const example = {
+    summary: "简述改动",
+    question: {
+      title: "新标题",
+      ...(completeAnswer ? { answer: "完整 Markdown 新答案" } : {}),
+      tags: ["标签"],
+    },
+    ...(deck ? { deck: { title: "新名称", description: "新简介" } } : {}),
+    ...(note && completeNote ? { note: { note: "完整个人笔记内容" } } : {}),
+  };
+  const submission = toolsAvailable
+    ? `调用 \`${PROPOSE_EDIT_TOOL_NAME}\`，把本轮所有变更放在同一次调用中。仅在无法调用工具时使用下面的格式块。`
+    : "本轮工具接口不可用。请直接使用下面的格式块提交草稿。";
   return `
 你还可以为用户拟定当前题目、个人笔记或所属文件夹的修改草稿（供用户确认后一键应用）。
-- **触发时机**：无论处于第几轮对话，只要用户明确要求修改、优化、润色、精简、扩写或补充题目、参考答案、标签、个人笔记或文件夹信息，都**必须**优先调用 \`${PROPOSE_EDIT_TOOL_NAME}\` 工具提交最新完整草稿；切勿在对话中只贴出新答案并让用户“复制使用”。
-- **伴随说明**：调用 \`${PROPOSE_EDIT_TOOL_NAME}\` 时，在回复正文中用 2-3 条要点简述改动原因或思路即可，无需把整篇修改后的长答案全文重复输出一遍。
-- **降级协议（仅当无法调用工具时使用）**：若当前模型通道不支持工具调用，请在简短说明后单独附加以下格式块提交完整建议（不要放在代码块内）：
-${EDIT_START}{"summary":"简述改动","question":{"title":"新标题","answer":"完整 Markdown 新答案","tags":["标签"]},"deck":{"title":"新名称","description":"新简介"},"note":{"note":"完整个人笔记内容"}}${EDIT_END}
-只包含用户要求修改的对象与字段；answer / note / tags 均为完整替换内容。普通问答继续直接用自然语言回答，禁止修改当前范围以外的题目或文件夹。
+- 只有用户明确要求改动时才提交草稿。${submission}
+- 正文简述改动，完整草稿放进工具参数或格式块。格式块须独立出现，勿放进代码围栏。
+${EDIT_START}${JSON.stringify(example)}${EDIT_END}
+- 示例中的字段按需选择。只改标题或标签时省略 answer。提交 answer、note 或 tags 时填写该字段的完整新值，保留用户未要求改动的段落、代码与格式。普通问答直接用自然语言回答。
 ${deck ? "" : "当前题目没有可编辑的所属文件夹。"}
 ${note ? "" : "当前无法直接编辑个人笔记。"}
 ${completeAnswer ? "" : "当前参考答案较长，系统未开放整篇 answer 替换，请不要提交 question.answer 修改。"}
@@ -242,16 +256,22 @@ export function parseLenientJsonObject(raw: string): unknown | null {
 
 export function validateChatEditPayload(
   json: unknown,
-  { question, deck, note }: ChatEditContext,
+  ctx: ChatEditContext,
 ): ValidatedEditPayload | null {
   const parsed = payloadSchema.safeParse(json);
-  if (!parsed.success) return null;
+  return parsed.success ? buildValidatedEdits(parsed.data, ctx) : null;
+}
+
+function buildValidatedEdits(
+  payload: ChatEditPayload,
+  { question, deck, note }: ChatEditContext,
+): ValidatedEditPayload | null {
   const {
     summary,
     question: rawQuestionEdit,
     deck: rawDeckEdit,
     note: rawNoteEdit,
-  } = parsed.data;
+  } = payload;
   if (!rawQuestionEdit && !rawDeckEdit && !rawNoteEdit) return null;
 
   const questionEdit = rawQuestionEdit ? { ...rawQuestionEdit } : undefined;
@@ -334,6 +354,23 @@ export function parseToolChatEdits(
   const json = parseLenientJsonObject(argumentsJson);
   if (json === null) return null;
   return validateChatEditPayload(json, ctx);
+}
+
+export function mergeToolChatEdits(
+  argumentsList: readonly string[],
+  ctx: ChatEditContext,
+): ValidatedEditPayload | null {
+  const merged: ChatEditPayload = {};
+  for (const raw of argumentsList) {
+    const parsed = payloadSchema.safeParse(parseLenientJsonObject(raw));
+    if (!parsed.success || !buildValidatedEdits(parsed.data, ctx)) continue;
+    const { question, deck, note, summary } = parsed.data;
+    if (question) merged.question = { ...merged.question, ...question };
+    if (deck) merged.deck = { ...merged.deck, ...deck };
+    if (note) merged.note = note;
+    if (summary?.trim()) merged.summary = summary;
+  }
+  return buildValidatedEdits(merged, ctx);
 }
 
 function cleanStrippedProse(text: string): string {

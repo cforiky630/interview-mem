@@ -9,7 +9,10 @@ export function usePageScroll(key: string, ready: boolean) {
     if (active.current) positions.current.set(active.current, window.scrollY);
   }, []);
   useLayoutEffect(() => {
-    if (!ready) return;
+    if (!ready) {
+      active.current = "";
+      return;
+    }
     active.current = key;
     window.scrollTo({
       top: positions.current.get(key) ?? 0,

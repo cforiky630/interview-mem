@@ -363,6 +363,7 @@ function WorkspaceApp({ sessionId, preload }: {
     pending,
     refresh,
     mutate,
+    toggleFavorite,
     loadQuestion,
     loadWorkspaceIndex,
     expandWorkspaceList,
@@ -577,6 +578,13 @@ function WorkspaceApp({ sessionId, preload }: {
     saveReviewSession(sessionId, reviewSession);
   }, [sessionId, reviewSession]);
 
+  const currentQuestion = questionId ? questionsById.get(questionId) : undefined;
+  const viewportKey = viewportQuery(browserWorkspaceViewport()).toString();
+  const awaitingViewport = Boolean(
+    data?.preview &&
+      viewportQuery(data.preview).toString() !== viewportKey &&
+      !(view === "question" && currentQuestion),
+  );
   const pageKey =
     view === "question"
       ? `question:${questionId}`
@@ -591,7 +599,7 @@ function WorkspaceApp({ sessionId, preload }: {
             : view;
   const rememberScroll = usePageScroll(
     mobileSearchOpen ? "today:search" : pageKey,
-    !!data,
+    !!data && !awaitingViewport,
   );
 
   // Legacy URL compatibility: if ?group=<gid> points to a migrated owned subfolder, open it directly as folderId.
@@ -1202,19 +1210,6 @@ function WorkspaceApp({ sessionId, preload }: {
     }));
   }
 
-  async function favorite(question: QuestionView) {
-    if (favoriteInFlight.current.has(question.id)) return;
-    favoriteInFlight.current.add(question.id);
-    try {
-      await mutate("/api/questions", {
-        action: "favorite",
-        id: question.id,
-        favorite: !question.favorite,
-      });
-    } finally {
-      favoriteInFlight.current.delete(question.id);
-    }
-  }
   function confirmReviewRevision(nextAction: "提交评分" | "使用 AI 点评") {
     if (!currentSession) return;
     setConfirmState({
@@ -1291,11 +1286,6 @@ function WorkspaceApp({ sessionId, preload }: {
       setReviewBusy(false);
     }
   }
-  const currentQuestion = questionId ? questionsById.get(questionId) : undefined;
-  const viewportKey = viewportQuery(browserWorkspaceViewport()).toString();
-  const awaitingViewport = Boolean(data?.preview &&
-    viewportQuery(data.preview).toString() !== viewportKey &&
-    !(view === "question" && currentQuestion));
   useEffect(() => {
     if (awaitingViewport) void refresh(true);
   }, [awaitingViewport, viewportKey, refresh]);
@@ -1305,7 +1295,6 @@ function WorkspaceApp({ sessionId, preload }: {
     const timer = window.setTimeout(() => void loadWorkspaceIndex(), 0);
     return () => window.clearTimeout(timer);
   }, [view, currentQuestion?.id, data?.preview?.kind, loadWorkspaceIndex]);
-  const favoriteInFlight = useRef(new Set<string>());
   const [failedDetail, setFailedDetail] = useState<string>();
   const [detailRetry, setDetailRetry] = useState(0);
   const requiredDetail = view === "question" ? currentQuestion : view === "review" ? latestReview : undefined;
@@ -1474,6 +1463,14 @@ function WorkspaceApp({ sessionId, preload }: {
   const reviewResumeLabel = reviewSession?.mode === "cram" ? "继续本轮突击" : "继续本轮复习";
   const resumableReview = canResumeReview ? { label: reviewResumeLabel, open: resumeReview } : undefined;
   const libraryView = view === "question" ? origin.current.view : view;
+  const showLibrary = ["library", "favorites", "inbox", "archived"].includes(
+    libraryView,
+  );
+  const loadingLibrary =
+    awaitingViewport &&
+    data.preview?.kind === "library" &&
+    view !== "question" &&
+    showLibrary;
   const activeNavView = view === "question" ? origin.current.view : view;
   const activeDeckId = view === "question" ? origin.current.deckId : deckId;
   const activeFolderObj =
@@ -1971,7 +1968,7 @@ function WorkspaceApp({ sessionId, preload }: {
               <button onClick={() => void refresh(true)}>重试连接</button>
             </div>
           )}
-          {awaitingViewport && (
+          {awaitingViewport && !loadingLibrary && (
             <div className="view-loading" role="status" aria-label="正在读取资料"><Loader2 className="spin" size={20} /></div>
           )}
           {!awaitingViewport && view === "today" && (
@@ -2019,13 +2016,12 @@ function WorkspaceApp({ sessionId, preload }: {
               }}
             />
           )}
-          {!awaitingViewport && ["library", "favorites", "inbox", "archived"].includes(
-            libraryView,
-          ) &&
-            (view === libraryView || view === "question") && (
+          {showLibrary &&
+            (!awaitingViewport || loadingLibrary) && (
               <div hidden={view === "question"}>
                 <Library
                   data={data}
+                  loading={loadingLibrary}
                   loadWorkspaceIndex={loadWorkspaceIndex}
                   expandWorkspaceList={expandWorkspaceList}
                   folderId={
@@ -2063,7 +2059,7 @@ function WorkspaceApp({ sessionId, preload }: {
                   onDeleteQuestion={(q) =>
                     setQuestionAction({ question: q, action: "delete" })
                   }
-                  onFavorite={(q) => void favorite(q)}
+                  onFavorite={toggleFavorite}
                   onGenerateAnswer={answerDraft.open}
                   onApplyUpdate={async (id, targetVersion) => {
                     const res = await applyDeckUpdate(mutate, id, targetVersion);
@@ -2172,7 +2168,7 @@ function WorkspaceApp({ sessionId, preload }: {
                 setQuestionAction({ question: currentQuestion, action: "move" })
               }
               onGenerateAnswer={answerDraft.open}
-              onFavorite={() => void favorite(currentQuestion)}
+              onFavorite={() => void toggleFavorite(currentQuestion)}
               mutate={mutate}
               onSingleReview={() => startReview(undefined, currentQuestion)}
               aiOpen={aiMode !== "collapsed"}
@@ -2244,7 +2240,7 @@ function WorkspaceApp({ sessionId, preload }: {
                   setQuestionAction({ question: currentReview, action: "move" })
                 }
                 onGenerateAnswer={answerDraft.open}
-                onFavorite={() => void favorite(currentReview)}
+                onFavorite={() => void toggleFavorite(currentReview)}
                 mutate={mutate}
                 progress={{ current: currentSession.index + 1, total: currentSession.queue.length }}
                 onGrade={(rating, answer) => void grade(rating, answer)}

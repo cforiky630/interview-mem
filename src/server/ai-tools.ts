@@ -696,14 +696,20 @@ export async function executeWorkspaceTool(
 }> {
   let args: Record<string, unknown> = {};
   if (rawArgs.trim()) {
+    let parsed: unknown;
     try {
-      const parsed = JSON.parse(rawArgs);
-      if (parsed && typeof parsed === "object") {
-        args = parsed as Record<string, unknown>;
-      }
+      parsed = JSON.parse(rawArgs);
     } catch {
-      args = {};
+      // Return the same tool error for malformed JSON and non-object arguments.
     }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return {
+        output: { error: "工具参数必须是有效的 JSON 对象。" },
+        label: "工具参数需调整",
+        refs: [],
+      };
+    }
+    args = parsed as Record<string, unknown>;
   }
 
   if (name === "get_question_detail") {

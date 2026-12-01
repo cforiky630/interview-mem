@@ -1006,7 +1006,7 @@ test("deploy nginx-tunnel.conf enforces loopback listener, Cloudflare real-IP he
   );
 });
 
-test("CSS architecture keeps unified page widths and zero-specificity global input defaults to prevent double focus rings", async () => {
+test("CSS architecture keeps unified page widths and separates standalone and compound field focus", async () => {
   const globalsCss = await readFile(path.resolve("src/app/globals.css"), "utf8");
   assert.match(globalsCss, /--page-max-width:\s*1440px;/);
   assert.match(globalsCss, /\.page\s*\{[^}]*max-width:\s*var\(--page-max-width\);/);
@@ -1017,11 +1017,15 @@ test("CSS architecture keeps unified page widths and zero-specificity global inp
   const libShellMatch = globalsCss.match(/\.library-shell\s*\{[^}]*\}/);
   assert.ok(libShellMatch);
   assert.doesNotMatch(libShellMatch[0], /max-width:/);
-  assert.match(
-    globalsCss,
-    /:where\(\s*input:not\(\[type="checkbox"\]\):not\(\[type="radio"\]\):not\(\[type="range"\]\):focus,\s*textarea:focus\s*\)/,
-  );
-  assert.match(globalsCss, /\.ai-launcher-search:focus-within\s*\{/);
+  const standaloneFields = globalsCss.match(
+    /:is\(input,\s*textarea\):not\(:where\(([^)]*)\)\)\s*\{/,
+  )?.[1];
+  assert.ok(standaloneFields);
+  assert.match(standaloneFields, /\[type="checkbox"\]/);
+  for (const wrapper of ["ai-launcher-search", "folder-move-search", "share-link"]) {
+    assert.ok(standaloneFields.includes(`.${wrapper} > input`));
+    assert.ok(globalsCss.includes(`.${wrapper}:focus-within`));
+  }
 });
 
 test("next.config.ts CSP allows unsafe-eval only outside production", async () => {

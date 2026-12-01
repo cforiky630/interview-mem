@@ -46,6 +46,7 @@ const deckRoute = await import("../src/app/api/decks/route");
 const questionRoute = await import("../src/app/api/questions/route");
 const settingsRoute = await import("../src/app/api/settings/route");
 const chatRoute = await import("../src/app/api/chat/route");
+const { executeWorkspaceTool } = await import("../src/server/ai-tools");
 
 type UserContext = { cookie: string; id: string };
 let ipSeq = 40;
@@ -525,6 +526,8 @@ test("question chat supports multi-turn tool calling across apply/revision updat
     assert.equal(t3Text.includes("shiyi-edit"), false);
     assert.ok(t3Text.includes("已为你整理成极简口述版："));
     assert.ok(t3Events.some((e) => e.event === "edits"));
+    assert.equal(capturedBodies[3].tools, undefined);
+    assert.ok(capturedBodies[3].messages[0].content.includes("本轮工具接口不可用"));
     // Turn 2's edit was NOT applied before Turn 3, so Turn 3 history sees `<上一轮未应用草稿>`!
     assert.ok(
       capturedBodies[3].messages.some(
@@ -561,6 +564,290 @@ test("question chat supports multi-turn tool calling across apply/revision updat
 function requestWithParams(user: UserContext, path: string) {
   return makeRequest(user, path);
 }
+
+test("chat handles JSON and streamed tool rounds without losing or exposing incomplete edits", async (t) => {
+  const user = await register("aiux-tool-rounds");
+  const created = await questionRoute.POST(
+    makeRequest(user, "/api/questions", {
+      action: "create",
+      title: "初始题目",
+      answer: "需要保留的原文",
+      tags: ["旧标签"],
+    }),
+  );
+  assert.equal(created.status, 200);
+  const { id: questionId } = (await created.json()) as { id: string };
+  const connected = await settingsRoute.POST(
+    makeRequest(user, "/api/settings", {
+      action: "saveConnection",
+      baseUrl: "https://api.deepseek.com",
+      model: "deepseek-chat",
+      key: "sk-test-aiux-round-trip",
+    }),
+  );
+  assert.equal(connected.status, 200);
+
+  function call(id: string, name: string, args: unknown) {
+    return {
+      id,
+      type: "function",
+      function: { name, arguments: JSON.stringify(args) },
+    };
+  }
+  function stream(chunks: unknown[], done = true) {
+    return new Response(
+      chunks.map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`).join("") +
+        (done ? "data: [DONE]\n\n" : ""),
+      { headers: { "Content-Type": "text/event-stream" } },
+    );
+  }
+  const titleCall = call("title", "propose_edit", {
+    question: { title: "更明确的题目" },
+  });
+  const tagsCall = call("tags", "propose_edit", {
+    question: { tags: ["新标签"] },
+  });
+  const detailCall = call("detail", "get_question_detail", { questionId });
+  const resolver = mock.method(dns, "lookup", async () => [publicAddress]);
+  const provider = mock.method(
+    globalThis,
+    "fetch",
+    async (_url: URL | string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as {
+        messages: { role: string; content: string; tool_call_id?: string }[];
+      };
+      const scenario = body.messages.findLast(
+        (message) => message.role === "user",
+      )!.content;
+      if (scenario === "JSON 工具回复") {
+        const jsonCall = {
+          ...titleCall,
+          function: {
+            name: "propose_edit",
+            arguments: { question: { title: "更明确的题目" } },
+          },
+        };
+        return Response.json({
+          choices: [
+            {
+              message: { content: "请核对标题", tool_calls: [jsonCall] },
+              finish_reason: "tool_calls",
+            },
+          ],
+        });
+      }
+      if (scenario === "两个工具修改") {
+        return stream([
+          {
+            choices: [
+              {
+                delta: {
+                  tool_calls: [
+                    { index: 0, ...titleCall },
+                    { index: 1, ...tagsCall },
+                  ],
+                },
+                finish_reason: "tool_calls",
+              },
+            ],
+          },
+        ]);
+      }
+      if (scenario === "编辑流中途断开") {
+        return stream(
+          [
+            {
+              choices: [
+                { delta: { tool_calls: [{ index: 0, ...titleCall }] } },
+              ],
+            },
+          ],
+          false,
+        );
+      }
+      if (scenario === "检索流被截断") {
+        return stream([
+          {
+            choices: [
+              {
+                delta: { tool_calls: [{ index: 0, ...detailCall }] },
+                finish_reason: "length",
+              },
+            ],
+          },
+        ]);
+      }
+      if (scenario === "检索后作答") {
+        if (
+          body.messages.some(
+            (message) =>
+              message.role === "tool" && message.tool_call_id === "detail",
+          )
+        ) {
+          return stream([
+            {
+              choices: [
+                {
+                  delta: { content: "这是读取后的结论。" },
+                  finish_reason: "stop",
+                },
+              ],
+            },
+          ]);
+        }
+        return stream([
+          {
+            choices: [
+              {
+                delta: {
+                  content: "先核对原题。",
+                  tool_calls: [{ index: 0, ...detailCall }],
+                },
+                finish_reason: "tool_calls",
+              },
+            ],
+          },
+        ]);
+      }
+      throw new Error(`Unexpected test request: ${scenario}`);
+    },
+  );
+
+  async function reply(
+    message: string,
+    scope: "question" | "workspace" = "question",
+  ) {
+    const response = await chatRoute.POST(
+      makeRequest(user, "/api/chat", {
+        scope,
+        ...(scope === "question" ? { questionId } : {}),
+        message,
+      }),
+    );
+    assert.equal(response.status, 200);
+    return readSse(response);
+  }
+
+  try {
+    await t.test("JSON completion produces a saved proposal", async () => {
+      const events = await reply("JSON 工具回复");
+      const proposed = events.find((event) => event.event === "edits")?.data
+        .edits;
+      assert.deepEqual(proposed, [
+        {
+          target: "question",
+          id: questionId,
+          revision: 1,
+          fields: { title: "更明确的题目" },
+        },
+      ]);
+      const id = events.find((event) => event.event === "meta")?.data
+        .conversationId;
+      assert.equal(typeof id, "string");
+      const threads = (await (
+        await chatRoute.GET(
+          makeRequest(
+            user,
+            `/api/chat?questionId=${questionId}&view=thread&conversationId=${id}`,
+          ),
+        )
+      ).json()) as Conversation[];
+      assert.deepEqual(
+        threads[0].messages.find((message) => message.role === "assistant")
+          ?.edits,
+        proposed,
+      );
+    });
+    await t.test(
+      "separate tool calls' fields both reach the card",
+      async () => {
+        const events = await reply("两个工具修改");
+        assert.deepEqual(
+          events.find((event) => event.event === "edits")?.data.edits,
+          [
+            {
+              target: "question",
+              id: questionId,
+              revision: 1,
+              fields: { title: "更明确的题目", tags: ["新标签"] },
+            },
+          ],
+        );
+      },
+    );
+    await t.test(
+      "EOF with fully formed arguments still produces no applicable edit",
+      async () => {
+        const events = await reply("编辑流中途断开");
+        assert(!events.some((event) => event.event === "edits"));
+      },
+    );
+    await t.test(
+      "a truncated scoped tool round does not execute the call",
+      async () => {
+        const events = await reply("检索流被截断", "workspace");
+        assert(
+          !events.some(
+            (event) => event.event === "tool" || event.event === "references",
+          ),
+        );
+        assert(events.some((event) => event.event === "error"));
+      },
+    );
+    await t.test(
+      "malformed search arguments do not load any questions",
+      async () => {
+        for (const args of ["[", "[]", "null"]) {
+          const result = await executeWorkspaceTool(
+            user.id,
+            "workspace",
+            null,
+            "search_questions",
+            args,
+            async () => {
+              assert.fail("Invalid arguments reached the question pool");
+            },
+          );
+          assert.deepEqual(result.output, {
+            error: "工具参数必须是有效的 JSON 对象。",
+          });
+          assert.deepEqual(result.refs, []);
+        }
+      },
+    );
+    await t.test(
+      "streamed prose survives the round trip through history",
+      async () => {
+        const events = await reply("检索后作答", "workspace");
+        const id = events.find((event) => event.event === "meta")?.data
+          .conversationId;
+        assert.equal(typeof id, "string");
+        assert(events.some((event) => event.event === "done"));
+        const threads = (await (
+          await chatRoute.GET(
+            makeRequest(
+              user,
+              `/api/chat?scope=workspace&view=thread&conversationId=${id}`,
+            ),
+          )
+        ).json()) as Conversation[];
+        const shown = events
+          .filter((event) => event.event === "delta")
+          .map((event) => event.data.text)
+          .join("");
+        assert(shown.includes("这是读取后的结论。"));
+        assert.equal(
+          threads[0].messages.find((message) => message.role === "assistant")
+            ?.content,
+          shown,
+        );
+      },
+    );
+  } finally {
+    provider.mock.restore();
+    resolver.mock.restore();
+  }
+});
 
 test("ai-stream helpers parse SSE blocks, clamp dock widths, format note sections, and suggest card titles cleanly", () => {
   const { events, rest } = parseSseBlocks(

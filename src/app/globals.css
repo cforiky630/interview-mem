@@ -656,7 +656,7 @@ select {
   appearance: none;
   -webkit-appearance: none;
   color-scheme: inherit;
-  min-height: 38px;
+  min-height: var(--field-min-height, 38px);
   max-width: 100%;
   min-width: 0;
   padding: 6px 30px 6px 11px;
@@ -709,43 +709,75 @@ select option:checked {
   color: var(--accent-dark);
 }
 
-:where(
-  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
-  textarea,
-  select
-) {
+/* Standalone fields own their border and focus. Compound controls and inline
+   editors have their own surface. */
+:is(input, textarea):not(:where(
+  [type="button"],
+  [type="checkbox"],
+  [type="color"],
+  [type="file"],
+  [type="hidden"],
+  [type="image"],
+  [type="radio"],
+  [type="range"],
+  [type="reset"],
+  [type="submit"],
+  .search-field > input,
+  .library-search-box > input,
+  .folder-move-search > input,
+  .ai-launcher-search > input,
+  .share-link > input,
+  .ai-composer-box > textarea,
+  .inline-editor-surface > textarea,
+  .import-paste-panel > textarea,
+  .concept-kv-term-input,
+  .concept-kv-def-input,
+  .tiptap-math-inline-input
+)) {
+  min-width: 0;
+  max-width: 100%;
+  padding: 7px 12px;
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-sm);
+  background-color: var(--surface-recessed);
+  color: var(--text);
+  box-shadow: var(--shadow-inset);
+  font-size: 0.85rem;
+  font-weight: 400;
+  line-height: 1.35;
   transition:
     background-color var(--dur-fast) ease,
     border-color var(--dur-fast) ease,
     box-shadow var(--dur-fast) ease;
+
+  &:where(input) {
+    min-height: var(--field-min-height, 38px);
+  }
+
+  &:where(textarea) {
+    padding: 8px 11px;
+    line-height: 1.6;
+  }
+
+  &::placeholder {
+    color: var(--muted);
+  }
+
+  &:focus:enabled {
+    border-color: var(--border-accent);
+    background-color: var(--focus-surface);
+    box-shadow: var(--shadow-focus);
+  }
+
+  &[aria-invalid="true"]:enabled {
+    border-color: var(--danger-text);
+  }
 }
 
-:where(
-  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):focus,
-  textarea:focus
-) {
+html[data-focus-modality="keyboard"] select:focus-visible:not(:where(:open)) {
   border-color: var(--border-accent);
   background-color: var(--focus-surface);
   box-shadow: var(--shadow-focus);
-}
-
-:where(select:focus, select:focus-visible) {
-  outline: none;
-  box-shadow: var(--shadow-inset);
-}
-
-:where(html[data-focus-modality="keyboard"] select:focus-visible) {
-  border-color: var(--border-accent);
-  background-color: var(--focus-surface);
-  box-shadow: var(--shadow-focus);
-  outline: none;
-}
-
-:where(
-  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):focus-visible,
-  textarea:focus-visible
-) {
-  outline: none;
 }
 
 :where(
@@ -1947,9 +1979,9 @@ strong {
 }
 
 [data-palette="lavender"] .color-sage {
-  --deck-bg: rgba(58, 132, 98, 0.11);
-  --deck-accent: #3a8462;
-  --deck-ink: #235940;
+  --deck-bg: var(--accent-soft);
+  --deck-accent: var(--accent);
+  --deck-ink: var(--accent-dark);
 }
 
 [data-palette="lavender"] .color-blue {
@@ -1968,12 +2000,6 @@ strong {
   --deck-bg: rgba(164, 78, 114, 0.12);
   --deck-accent: #a04b6e;
   --deck-ink: #6b2d47;
-}
-
-[data-palette="lavender"][data-theme="dark"] .color-sage {
-  --deck-bg: rgba(114, 198, 158, 0.16);
-  --deck-accent: #72c69e;
-  --deck-ink: #bcead4;
 }
 
 [data-palette="lavender"][data-theme="dark"] .color-blue {
@@ -3092,27 +3118,6 @@ strong {
 
 .personal-notes .section-heading > span {
   font-size: 0.75rem;
-}
-
-.personal-notes textarea {
-  width: 100%;
-  border: 1px solid var(--border);
-  background: var(--surface-recessed);
-  box-shadow: var(--shadow-inset);
-  font-size: 0.925rem;
-  line-height: 1.85;
-  min-height: 112px;
-  color: var(--text);
-  padding: 12px 14px;
-  border-radius: var(--radius-sm);
-  resize: vertical;
-  transition:
-    background-color var(--dur-fast) ease,
-    border-color var(--dur-fast) ease;
-}
-
-.personal-notes textarea::placeholder {
-  color: var(--muted);
 }
 
 .notes-footer {
@@ -5106,40 +5111,13 @@ strong {
   font-weight: 500;
 }
 
-.field input,
-.field select,
-.field textarea {
-  border: 1px solid var(--border-control);
-  border-radius: var(--radius-sm);
-  background-color: var(--surface-recessed);
-  box-shadow: var(--shadow-inset);
-  color: var(--text);
-  padding: 7px 12px;
-  font-size: 0.85rem;
-  font-weight: 400;
+.field :where(input:not([type="checkbox"], [type="radio"], [type="range"]), select, textarea) {
   width: 100%;
-  transition:
-    background-color var(--dur-fast) ease,
-    border-color var(--dur-fast) ease,
-    box-shadow var(--dur-fast) ease;
-}
-
-.field input {
-  min-height: 38px;
-  line-height: 1.35;
 }
 
 .field select {
-  min-height: 38px;
-  line-height: 1.35;
-  padding: 6px 30px 6px 12px;
-  background-color: var(--surface-recessed);
+  font-weight: 400;
   font-variant-numeric: tabular-nums;
-}
-
-.field textarea {
-  padding: 8px 11px;
-  line-height: 1.6;
 }
 
 .ai-model-label-row {
@@ -5167,13 +5145,7 @@ strong {
   line-height: 1.5;
 }
 
-.field input::placeholder,
-.field textarea::placeholder {
-  color: var(--muted);
-  font-size: 0.825rem;
-}
-
-.field small {
+:where(.field) small {
   font-size: 0.78125rem;
   line-height: 1.6;
   color: var(--subtle);
@@ -6262,6 +6234,7 @@ html
     [tabindex]
   ):focus-visible {
     outline: 2px solid Highlight;
+    outline-offset: 2px;
   }
   .library-search-box:focus-within,
   .folder-move-search:focus-within,
@@ -6269,7 +6242,8 @@ html
   .search-field:focus-within,
   .share-link:focus-within,
   .ai-composer-box:focus-within,
-  .inline-editor-surface:focus-within {
+  .inline-editor-surface:focus-within,
+  .import-paste-panel:focus-within {
     outline: 2px solid Highlight;
   }
   .library-search-box input:focus-visible,
@@ -6278,7 +6252,8 @@ html
   .search-field input:focus-visible,
   .share-link input:focus-visible,
   .ai-composer textarea:focus-visible,
-  .inline-editor-surface > textarea:focus-visible {
+  .inline-editor-surface > textarea:focus-visible,
+  .import-paste-panel > textarea:focus-visible {
     outline: none;
   }
 }
@@ -7252,9 +7227,18 @@ html[data-focus-modality="keyboard"] .library-sort-select select:focus-visible {
   gap: 6px;
 }
 
-.folder-move-inline-form input {
-  flex: 1;
-  min-width: 180px;
+.folder-move-inline-form > input {
+  flex: 1 1 12rem;
+}
+
+.folder-move-inline-actions {
+  display: flex;
+  gap: 6px;
+  margin-inline-start: auto;
+}
+
+.folder-move-inline-form > small {
+  flex-basis: 100%;
 }
 
 .conflict-box {

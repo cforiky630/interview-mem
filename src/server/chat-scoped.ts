@@ -7,7 +7,6 @@ import {
   providerRequest,
   acquireAi,
   type ProviderMessage,
-  type ProviderToolCall,
 } from "@/server/ai";
 import { AppError } from "@/server/errors";
 import { CONCEPT_ROOT_LABEL } from "@/lib/concepts";
@@ -27,7 +26,9 @@ import {
 import { conceptProposalTool, prepareConceptApproval } from "./concept-approval";
 import {
   buildMessageMeta,
-  readChatSseStream,
+  isCompleteChatTurn,
+  isCompleteTextTurn,
+  readProviderChatTurn,
   sseResponse,
   type ChatBody,
 } from "./chat-stream";
@@ -178,8 +179,22 @@ export async function handleScopedChat(
       let conceptApproval: ChatConceptApproval | undefined;
       const toolSteps: ChatToolStep[] = [];
       let fallbackToStreamedSummary = false;
+      let hasFinalAnswer = false;
       const signal = AbortSignal.any([request.signal, abort.signal]);
       const collectedRefs = new Map<string, ToolQuestionRef>();
+      function appendAnswer(text: string, startsRound: boolean) {
+        const delta = startsRound && answer.trim() ? `\n\n${text}` : text;
+        answer += delta;
+        send("delta", { text: delta });
+      }
+      function appendReasoning(text: string, startsRound: boolean) {
+        const delta =
+          startsRound && reasoningTotal && !reasoningTotal.endsWith("\n")
+            ? `\n${text}`
+            : text;
+        reasoningTotal += delta;
+        send("reasoning", { text: delta });
+      }
       function addReferences(refs: ToolQuestionRef[]) {
         const previousSize = collectedRefs.size;
         for (const ref of refs) {
@@ -192,6 +207,7 @@ export async function handleScopedChat(
       let poolPromise: Promise<ScopedPool> | undefined;
       const getCachedPool = () =>
         (poolPromise ??= loadScopedPool(user.id, scope, targetDeckId));
+      const reads = new Map<string, ReturnType<typeof executeWorkspaceTool>>();
       const convo: ProviderMessage[] = [
         { role: "system", content: systemPrompt },
         ...history,
@@ -222,65 +238,33 @@ export async function handleScopedChat(
 
           let roundAnswer = "";
           let roundReasoning = "";
-          let rawToolCalls: ProviderToolCall[] = [];
-          const contentType = response.headers.get("content-type") ?? "";
-          if (contentType.includes("text/event-stream")) {
-            const streamed = await readChatSseStream(response, {
-              onReasoning: (text) => {
-                roundReasoning += text;
-                reasoningTotal += text;
-                send("reasoning", { text });
-              },
-              onContent: (delta) => {
-                roundAnswer += delta;
-                send("delta", { text: delta });
-              },
-            });
-            rawToolCalls = streamed.toolCalls.slice(0, MAX_TOOL_CALLS_PER_ROUND);
-          } else {
-            const payload = (await response.json()) as {
-              choices?: Array<{
-                message?: {
-                  content?: string | null;
-                  reasoning_content?: string | null;
-                  reasoning?: string | null;
-                  tool_calls?: ProviderToolCall[];
-                };
-              }>;
-            };
-            const msg = payload.choices?.[0]?.message;
-            const reasoningText =
-              typeof msg?.reasoning_content === "string"
-                ? msg.reasoning_content
-                : typeof msg?.reasoning === "string"
-                  ? msg.reasoning
-                  : "";
-            if (reasoningText) {
-              const chunk = reasoningText.endsWith("\n")
-                ? reasoningText
-                : `${reasoningText}\n`;
-              roundReasoning = reasoningText;
-              reasoningTotal += chunk;
-              send("reasoning", { text: chunk });
-            }
-            rawToolCalls = Array.isArray(msg?.tool_calls)
-              ? msg.tool_calls.slice(0, MAX_TOOL_CALLS_PER_ROUND)
-              : [];
-            roundAnswer = typeof msg?.content === "string" ? msg.content : "";
-            if (!rawToolCalls.length && roundAnswer.trim()) {
-              send("delta", { text: roundAnswer });
-            }
-          }
+          const turn = await readProviderChatTurn(response, {
+            onReasoning: (text) => {
+              appendReasoning(text, !roundReasoning);
+              roundReasoning += text;
+            },
+            onContent: (delta) => {
+              appendAnswer(delta, !roundAnswer);
+              roundAnswer += delta;
+            },
+          });
+          const rawToolCalls = turn.toolCalls.slice(0, MAX_TOOL_CALLS_PER_ROUND);
 
           if (!rawToolCalls.length) {
-            answer = roundAnswer;
+            hasFinalAnswer = isCompleteTextTurn(turn, roundAnswer);
+            if (!hasFinalAnswer && !isCompleteChatTurn(turn)) {
+              throw new Error("Incomplete provider answer");
+            }
             break;
           }
+          if (!isCompleteChatTurn(turn)) throw new Error("Incomplete tool calls");
 
-          const normalizedCalls = rawToolCalls.map((tc) => ({
-            ...tc,
-            id: tc.id || crypto.randomUUID(),
-          }));
+          const usedIds = new Set<string>();
+          const normalizedCalls = rawToolCalls.map((tc) => {
+            const id = tc.id && !usedIds.has(tc.id) ? tc.id : crypto.randomUUID();
+            usedIds.add(id);
+            return { ...tc, id };
+          });
 
           convo.push({
             role: "assistant",
@@ -292,10 +276,7 @@ export async function handleScopedChat(
           let proposingInRound = false;
           const toolResults = await Promise.all(
             normalizedCalls.map(async (tc) => {
-              const name = tc.function?.name ?? "";
-              const args = typeof tc.function?.arguments === "string"
-                ? tc.function.arguments
-                : "{}";
+              const { name, arguments: args } = tc.function;
               if (scope === "workspace" && name === conceptProposalTool.function.name) {
                 if (proposingInRound) return {
                   output: { error: "请合并为一份提案。" },
@@ -319,7 +300,10 @@ export async function handleScopedChat(
                   };
                 }
               }
-              return executeWorkspaceTool(
+              const readKey = JSON.stringify([name, args]);
+              const cached = reads.get(readKey);
+              if (cached) return cached;
+              const read = executeWorkspaceTool(
                 user.id,
                 scope,
                 targetDeckId,
@@ -328,12 +312,14 @@ export async function handleScopedChat(
                 getCachedPool,
                 conceptFolderId,
               );
+              reads.set(readKey, read);
+              return read;
             }),
           );
           for (let i = 0; i < normalizedCalls.length; i++) {
             const tc = normalizedCalls[i];
             const result = toolResults[i];
-            const toolName = tc.function?.name ?? "";
+            const toolName = tc.function.name;
             const step = { name: toolName, label: result.label };
             toolSteps.push(step);
             send("tool", step);
@@ -346,12 +332,13 @@ export async function handleScopedChat(
             });
           }
           if (conceptApproval) {
-            answer = "请核对具体变更，再决定是否批准。";
-            send("delta", { text: answer });
+            appendAnswer("请核对具体变更，再决定是否批准。", true);
+            hasFinalAnswer = true;
             break;
           }
         }
 
+        let finalResponse: Response | undefined;
         if (fallbackToStreamedSummary) {
           const { summary, refs } = await buildFallbackScopeSummary(
             user.id,
@@ -370,24 +357,14 @@ export async function handleScopedChat(
             ...history,
             { role: "user", content: data.message },
           ];
-          const upstream = await providerRequest(
+          finalResponse = await providerRequest(
             credential,
             fallbackMessages,
             true,
             signal,
           );
-          await readChatSseStream(upstream, {
-            onReasoning: (text) => {
-              reasoningTotal += text;
-              send("reasoning", { text });
-            },
-            onContent: (delta) => {
-              answer += delta;
-              send("delta", { text: delta });
-            },
-          });
-        } else if (!answer.trim()) {
-          const upstream = await providerRequest(
+        } else if (!hasFinalAnswer) {
+          finalResponse = await providerRequest(
             credential,
             [
               ...convo,
@@ -401,38 +378,46 @@ export async function handleScopedChat(
             signal,
             { maxTokens: 3000, tools, toolChoice: "none" },
           );
-          await readChatSseStream(upstream, {
+        }
+        if (finalResponse) {
+          let finalAnswer = "";
+          let startedReasoning = false;
+          const turn = await readProviderChatTurn(finalResponse, {
             onReasoning: (text) => {
-              reasoningTotal += text;
-              send("reasoning", { text });
+              appendReasoning(text, !startedReasoning);
+              startedReasoning = true;
             },
             onContent: (delta) => {
-              answer += delta;
-              send("delta", { text: delta });
+              appendAnswer(delta, !finalAnswer);
+              finalAnswer += delta;
             },
           });
+          if (!isCompleteTextTurn(turn, finalAnswer))
+            throw new Error("Incomplete provider answer");
         }
 
         if (!answer.trim()) throw new Error("Empty provider answer");
 
         const meta = buildMessageMeta(reasoningTotal, toolSteps, collectedRefs);
-        await db.insert(messages).values({
-          id: crypto.randomUUID(),
-          conversationId: thread.id,
-          role: "assistant",
-          content: answer,
-          edits: null,
-          meta: conceptApproval ? { ...meta, conceptApproval } : meta,
+        await db.transaction(async (tx) => {
+          await tx.insert(messages).values({
+            id: crypto.randomUUID(),
+            conversationId: thread.id,
+            role: "assistant",
+            content: answer,
+            edits: null,
+            meta: conceptApproval ? { ...meta, conceptApproval } : meta,
+          });
+          await tx
+            .update(conversations)
+            .set({ updatedAt: new Date() })
+            .where(
+              and(
+                eq(conversations.id, thread.id),
+                eq(conversations.userId, user.id),
+              ),
+            );
         });
-        await db
-          .update(conversations)
-          .set({ updatedAt: new Date() })
-          .where(
-            and(
-              eq(conversations.id, thread.id),
-              eq(conversations.userId, user.id),
-            ),
-          );
         send("done", { conversationId: thread.id });
       } catch (error) {
         abort.abort();

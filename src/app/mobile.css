@@ -437,48 +437,25 @@ html[data-input="touch"] .prose-content pre {
 }
 
 /* 防止 iOS Safari / 移动端浏览器聚焦小于 16px 输入框时自动缩放（含横屏手机与平板） */
-html[data-input="touch"] :where(
-  .search-field input,
-  .field input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
-  .field select,
-  .field textarea,
-  .library-search-box input,
-  .library-sort-select,
-  .library-sort-select select,
-  .folder-move-search input,
-  .personal-notes textarea,
-  .note-markdown-textarea,
-  .inline-editor-surface textarea,
-  .inline-editor-surface .tiptap-content,
-  .followup-card textarea,
-  .practice-block textarea,
-  .answer-draft textarea,
-  .oral-scratchpad textarea,
-  .annotation-composer textarea,
-  .annotation-card textarea,
-  .annotation-concept-input,
-  .annotation-concept-select,
-  .concept-popover-input,
-  .concept-popover-select,
-  .concept-popover-textarea,
-  .ai-island-panel textarea,
-  .ai-island-panel input,
-  .settings-modal input,
-  .settings-modal select,
-  .settings-modal textarea,
-  .deck-organizer-dialog input,
-  .deck-organizer-dialog select,
-  .catalog-toolbar input,
-  .catalog-toolbar select,
-  .catalog-batch-bar input,
-  .publish-batch-dialog input,
-  .publish-batch-dialog select,
-  .publish-batch-dialog textarea,
-  .auth-form input,
-  .tiptap-math-inline-input,
-  .tiptap-math-block-editor > textarea
-) {
-  font-size: 16px;
+html[data-input="touch"] {
+  --field-min-height: 42px;
+}
+
+html[data-input="touch"] :is(input, textarea, select):not(:where(
+  [type="button"],
+  [type="checkbox"],
+  [type="color"],
+  [type="file"],
+  [type="hidden"],
+  [type="image"],
+  [type="radio"],
+  [type="range"],
+  [type="reset"],
+  [type="submit"]
+)),
+html[data-input="touch"] .library-sort-select,
+html[data-input="touch"] .inline-editor-surface .tiptap-content {
+  font-size: max(16px, 1rem);
 }
 
 /* 触控热区尺寸（WCAG 2.5.5：核心交互 >= 44px，紧凑图标用 ::after 扩展点击热区） */
@@ -494,12 +471,7 @@ html[data-input="touch"] :where(
   min-height: 44px;
 }
 
-html[data-input="touch"] .field input:not([type="checkbox"]):not([type="radio"]),
-html[data-input="touch"] .field select {
-  min-height: 42px;
-}
-
-html[data-input="touch"] .search-field {
+html[data-input="touch"] :is(.search-field, .folder-move-search) {
   min-height: 44px;
 }
 
@@ -2402,6 +2374,11 @@ html[data-shell="mobile"] {
     flex-shrink: 0;
     margin: 10px 18px 0;
   }
+  & .dialog-content > form:has(> .dialog-form) {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
   & .dialog-content:not(.import-workflow):not(.answer-composer-dialog) .dialog-form,
   & .dialog-content:not(.import-workflow):not(.answer-composer-dialog) .source-content {
     flex: 1;
@@ -2499,24 +2476,18 @@ html[data-shell="mobile"] {
     padding-bottom: calc(164px + env(safe-area-inset-bottom));
   }
   & .catalog-tabs {
-    display: flex;
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    scrollbar-width: none;
-    -webkit-overflow-scrolling: touch;
-    overscroll-behavior-x: contain;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     width: 100%;
-    max-width: 100%;
     gap: 4px;
   }
-  & .catalog-tabs::-webkit-scrollbar {
-    display: none;
-  }
   & .catalog-tabs > button {
-    flex: 1 0 auto;
-    white-space: nowrap;
-    min-height: 40px;
-    padding: 6px 12px;
+    justify-content: center;
+    align-content: center;
+    flex-wrap: wrap;
+    gap: 3px 5px;
+    white-space: normal;
+    padding: 6px 4px;
     font-size: 0.82rem;
   }
   & .catalog-toolbar {
@@ -2641,35 +2612,21 @@ html[data-shell="mobile"] {
       min(90dvh, calc(var(--vvh, 100dvh) - 24px - env(safe-area-inset-top))) + 48px
     );
   }
+  & .publish-batch-filters > button,
+  & .publish-batch-config .group-view-toggle > button {
+    min-height: 44px;
+  }
   & .publish-batch-filters {
-    display: flex;
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    scrollbar-width: none;
-    -webkit-overflow-scrolling: touch;
-    overscroll-behavior-x: contain;
     gap: 6px;
-    padding-bottom: 2px;
   }
-  & .publish-batch-filters::-webkit-scrollbar {
-    display: none;
-  }
-  & .publish-batch-filters > button {
-    flex-shrink: 0;
-    white-space: nowrap;
-    min-height: 36px;
-    padding: 5px 11px;
-    font-size: 0.8rem;
+  & .publish-batch-filters > .deck-group-pill {
+    padding-inline: 6px;
   }
   & .publish-batch-row {
     min-height: 44px;
     padding: 10px 11px;
     gap: 9px;
     flex-wrap: wrap;
-  }
-  & .publish-batch-config input,
-  & .publish-batch-row input:not([type="checkbox"]) {
-    min-height: 42px;
   }
   & .publish-batch-result {
     flex-direction: column;

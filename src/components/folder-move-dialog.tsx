@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import {
   AlertTriangle,
   Check,
@@ -73,6 +73,7 @@ export function FolderMoveDialog({
   const [search, setSearch] = useState("");
   const [creatingInline, setCreatingInline] = useState(false);
   const [newFolderName, setNewFolderName] = useState("");
+  const newFolderErrorId = useId();
   const [busy, setBusy] = useState(false);
   const [folderConflicts, setFolderConflicts] = useState<
     FolderConflictItem[] | null
@@ -432,33 +433,39 @@ export function FolderMoveDialog({
                   void handleInlineCreate();
                 }
               }}
-              placeholder={`在「${targetPath}」下输入新文件夹名称…`}
+              placeholder="输入新文件夹名称"
+              aria-label="新文件夹名称"
+              aria-invalid={Boolean(inlineNameError)}
+              aria-describedby={inlineNameError ? newFolderErrorId : undefined}
               maxLength={80}
               disabled={busy}
               autoFocus
             />
-            <Button
-              type="button"
-              size="sm"
-              disabled={!canCreateInline}
-              onClick={() => void handleInlineCreate()}
-            >
-              新建
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant="ghost"
-              disabled={busy}
-              onClick={() => {
-                setCreatingInline(false);
-                setNewFolderName("");
-              }}
-            >
-              取消
-            </Button>
+            <div className="folder-move-inline-actions">
+              <Button
+                type="button"
+                size="sm"
+                disabled={!canCreateInline}
+                onClick={() => void handleInlineCreate()}
+              >
+                新建
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                aria-label="取消新建文件夹"
+                disabled={busy}
+                onClick={() => {
+                  setCreatingInline(false);
+                  setNewFolderName("");
+                }}
+              >
+                取消
+              </Button>
+            </div>
             {inlineNameError && (
-              <small className="danger-text" style={{ width: "100%" }}>
+              <small id={newFolderErrorId} className="danger-text">
                 {inlineNameError}
               </small>
             )}

@@ -42,7 +42,7 @@ export function isImeComposing(
 }
 
 const FOLDER_COLORS = [
-  { id: "sage", label: "鼠尾草绿" },
+  { id: "sage", label: "跟随主题" },
   { id: "blue", label: "雾蓝" },
   { id: "sand", label: "暖沙" },
   { id: "rose", label: "浅玫瑰" },

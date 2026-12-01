@@ -1012,7 +1012,6 @@ export function AiIsland({
           id: edit.id,
           expectedRevision: edit.revision,
           title: displayQuestion.title,
-          answer: displayQuestion.answer,
           tags: displayQuestion.tags,
           ...edit.fields,
         });

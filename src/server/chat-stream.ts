@@ -6,13 +6,14 @@ import type { ChatMessageMeta, ChatToolStep } from "@/lib/types";
 import type { ToolQuestionRef } from "@/server/ai-tools";
 import { conceptFolderIdSchema } from "./concept-fields";
 
-export const TERMINAL_FINISH_REASONS = new Set([
+const TERMINAL_FINISH_REASONS = new Set([
   "stop",
   "end_turn",
   "eos",
   "tool_calls",
   "function_call",
 ]);
+const MAX_TRACKED_TOOL_CALLS = 64;
 
 export const chatScopeParamSchema = z.enum(["question", "deck", "workspace"]);
 
@@ -35,18 +36,98 @@ export type StreamChunkHandlers = {
   onContent: (delta: string) => void;
 };
 
+type ProviderChatTurn = {
+  complete: boolean;
+  finishReason?: string;
+  toolCalls: ProviderToolCall[];
+};
+
+type ProviderChatPart = {
+  content?: unknown;
+  reasoning?: unknown;
+  reasoning_content?: unknown;
+  tool_calls?: unknown;
+};
+
+export function isCompleteChatTurn({
+  complete,
+  finishReason,
+}: ProviderChatTurn) {
+  return finishReason === undefined
+    ? complete
+    : TERMINAL_FINISH_REASONS.has(finishReason.toLowerCase());
+}
+
+export function isCompleteTextTurn(turn: ProviderChatTurn, text: string) {
+  if (!text.trim() || turn.toolCalls.length) return false;
+  // Some compatible gateways end a plain-text stream at EOF without a finish packet.
+  return isCompleteChatTurn(turn) || turn.finishReason === undefined;
+}
+
+function emitTurnText(
+  part: ProviderChatPart | undefined,
+  handlers: StreamChunkHandlers,
+) {
+  const reasoning =
+    typeof part?.reasoning_content === "string"
+      ? part.reasoning_content
+      : part?.reasoning;
+  if (typeof reasoning === "string" && reasoning)
+    handlers.onReasoning(reasoning);
+  if (typeof part?.content === "string" && part.content)
+    handlers.onContent(part.content);
+}
+
+function appendToolCalls(calls: Map<number, ProviderToolCall>, parts: unknown) {
+  if (!Array.isArray(parts)) return;
+  for (const [position, part] of parts.entries()) {
+    if (!part || typeof part !== "object") continue;
+    const id = typeof part.id === "string" && part.id ? part.id : "";
+    const givenIndex = part.index;
+    let index = position;
+    if (Number.isSafeInteger(givenIndex) && givenIndex >= 0) {
+      index = givenIndex;
+    } else if (id) {
+      const known = [...calls].find(([, call]) => call.id === id);
+      if (known) index = known[0];
+      else while (calls.get(index)?.id) index += 1;
+    }
+    const previous = calls.get(index);
+    if (!previous && calls.size >= MAX_TRACKED_TOOL_CALLS)
+      throw new Error("Too many provider tool calls");
+    const call = previous ?? {
+      id: "",
+      type: "function" as const,
+      function: { name: "", arguments: "" },
+    };
+    if (id) call.id = id;
+    const name = part.function?.name;
+    if (typeof name === "string" && name && name !== call.function.name)
+      call.function.name += name;
+    const args = part.function?.arguments;
+    if (typeof args === "string") call.function.arguments += args;
+    else if (args !== undefined) call.function.arguments = JSON.stringify(args);
+    calls.set(index, call);
+  }
+}
+
+function orderedToolCalls(
+  calls: Map<number, ProviderToolCall>,
+): ProviderToolCall[] {
+  return [...calls.entries()]
+    .sort(([a], [b]) => a - b)
+    .map(([, call]) => call)
+    .filter((call) => call.function.name);
+}
+
 /**
  * Consume an OpenAI-compatible SSE stream, collecting reasoning tokens,
  * content deltas, finish reason, and chunked tool calls in arrival order.
  */
-export async function readChatSseStream(
+async function readChatSseStream(
   upstream: Response,
   handlers: StreamChunkHandlers,
-): Promise<{
-  complete: boolean;
-  finishReason: string | undefined;
-  toolCalls: ProviderToolCall[];
-}> {
+): Promise<ProviderChatTurn> {
   if (!upstream.body) throw new Error("Missing provider stream");
   const reader = upstream.body.getReader();
   const decoder = new TextDecoder();
@@ -86,42 +167,8 @@ export async function readChatSseStream(
         if (typeof choice?.finish_reason === "string") {
           finishReason = choice.finish_reason;
         }
-        const reasoning =
-          typeof choice?.delta?.reasoning_content === "string"
-            ? choice.delta.reasoning_content
-            : typeof choice?.delta?.reasoning === "string"
-              ? choice.delta.reasoning
-              : "";
-        if (reasoning) handlers.onReasoning(reasoning);
-        const delta = choice?.delta?.content;
-        if (typeof delta === "string" && delta) {
-          handlers.onContent(delta);
-        }
-        const deltaTools = choice?.delta?.tool_calls;
-        if (Array.isArray(deltaTools)) {
-          for (const rawTc of deltaTools) {
-            if (!rawTc || typeof rawTc !== "object") continue;
-            const idx = typeof rawTc.index === "number" ? rawTc.index : 0;
-            const existing = toolCallMap.get(idx) ?? {
-              id: "",
-              type: "function" as const,
-              function: { name: "", arguments: "" },
-            };
-            if (typeof rawTc.id === "string" && rawTc.id) {
-              existing.id = rawTc.id;
-            }
-            if (
-              typeof rawTc.function?.name === "string" &&
-              rawTc.function.name
-            ) {
-              existing.function.name += rawTc.function.name;
-            }
-            if (typeof rawTc.function?.arguments === "string") {
-              existing.function.arguments += rawTc.function.arguments;
-            }
-            toolCallMap.set(idx, existing);
-          }
-        }
+        emitTurnText(choice?.delta, handlers);
+        appendToolCalls(toolCallMap, choice?.delta?.tool_calls);
       }
       if (complete || done) break;
     }
@@ -129,12 +176,39 @@ export async function readChatSseStream(
     await reader.cancel().catch(() => {});
   }
 
-  const toolCalls = Array.from(toolCallMap.entries())
-    .sort(([a], [b]) => a - b)
-    .map(([, tc]) => tc)
-    .filter((tc) => tc.function.name);
+  return { complete, finishReason, toolCalls: orderedToolCalls(toolCallMap) };
+}
 
-  return { complete, finishReason, toolCalls };
+export async function readProviderChatTurn(
+  upstream: Response,
+  handlers: StreamChunkHandlers,
+): Promise<ProviderChatTurn> {
+  const contentType = upstream.headers.get("content-type")?.toLowerCase() ?? "";
+  if (contentType.includes("text/event-stream"))
+    return readChatSseStream(upstream, handlers);
+
+  // Compatible providers can return a complete JSON message despite stream: true.
+  const raw = await upstream.text();
+  if (!contentType.includes("json") && !raw.trimStart().startsWith("{"))
+    return readChatSseStream(new Response(raw), handlers);
+  const payload = JSON.parse(raw) as {
+    error?: unknown;
+    choices?: Array<{ message?: ProviderChatPart; finish_reason?: unknown }>;
+  } | null;
+  const choice = payload?.choices?.[0];
+  if (payload?.error || !choice?.message)
+    throw new Error("Missing provider message");
+  const toolCalls = new Map<number, ProviderToolCall>();
+  emitTurnText(choice.message, handlers);
+  appendToolCalls(toolCalls, choice.message.tool_calls);
+  return {
+    complete: true,
+    finishReason:
+      typeof choice.finish_reason === "string"
+        ? choice.finish_reason
+        : undefined,
+    toolCalls: orderedToolCalls(toolCalls),
+  };
 }
 
 export function buildMessageMeta(

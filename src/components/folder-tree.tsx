@@ -118,13 +118,18 @@ export function FolderTree({
     });
   }, [expanded]);
 
-  // Open every parent of the active folder, including subscribed subfolders.
+  // Use the path itself so new folder counts do not reopen a collapsed branch.
+  const parentPath = activeFolderId
+    ? index.breadcrumbsFor(activeFolderId, activeSubGroupId)
+        .slice(1, -1)
+        .flatMap((node) =>
+          node.id ? [nodeKey(node.id, node.subGroupId)] : [],
+        )
+        .join("\0")
+    : "";
   useEffect(() => {
-    if (!activeFolderId) return;
-    const parentToExpand = index.breadcrumbsFor(activeFolderId, activeSubGroupId)
-      .slice(1, -1)
-      .flatMap((node) => node.id ? [nodeKey(node.id, node.subGroupId)] : []);
-    if (!parentToExpand.length) return;
+    if (!parentPath) return;
+    const parentToExpand = parentPath.split("\0");
     setExpanded((prev) => {
       let changed = false;
       const next = new Set(prev);
@@ -137,7 +142,7 @@ export function FolderTree({
       if (changed) writeExpandedFolderIds(userId, next);
       return changed ? next : prev;
     });
-  }, [activeFolderId, activeSubGroupId, index, userId]);
+  }, [activeFolderId, activeSubGroupId, parentPath, userId]);
 
   function toggleExpand(folderId: string) {
     setExpanded((prev) => {

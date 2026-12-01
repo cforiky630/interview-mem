@@ -1,8 +1,10 @@
+import { randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import {
   and,
   asc,
+  DrizzleQueryError,
   eq,
   getTableColumns,
   gt,
@@ -29,7 +31,10 @@ import {
   ownedDeck,
   withWorkspaceEtag,
 } from "@/server/workspace";
-import { computeUnpublishedDiff } from "@/lib/subscriptions";
+import {
+  computeUnpublishedDiff,
+  MAX_BATCH_PUBLISH_DECKS,
+} from "@/lib/subscriptions";
 import { AppError } from "@/server/errors";
 import { deckIdSchema, questionIdSchema } from "@/server/resource-ids";
 import { deckFields } from "@/server/content-fields";
@@ -127,7 +132,10 @@ const schema = z.discriminatedUnion("action", [
     items: z
       .array(batchPublishItemSchema)
       .min(1, "请至少选择一个要发布的文件夹。")
-      .max(50, "单次最多批量发布 50 个文件夹。")
+      .max(
+        MAX_BATCH_PUBLISH_DECKS,
+        `单次最多批量发布 ${MAX_BATCH_PUBLISH_DECKS} 个文件夹。`,
+      )
       .refine(
         (items) => new Set(items.map((i) => i.deckId)).size === items.length,
         "包含重复的文件夹标识。",
@@ -608,8 +616,9 @@ export const POST = route(async (request, user) => {
 
     if (data.action === "batchPublish") {
       const deckIds = data.items.map((item) => item.deckId);
-      return NextResponse.json(
-        await db.transaction(async (tx) => {
+      let publishingFolder: string | undefined;
+      try {
+        const result = await db.transaction(async (tx) => {
           await lockUserTree(tx, user.id);
           const locked = await tx
             .select()
@@ -644,6 +653,7 @@ export const POST = route(async (request, user) => {
           }[] = [];
           for (const item of orderedItems) {
             const deck = deckById.get(item.deckId)!;
+            publishingFolder = deck.title;
             const published = await publishDeckInTx(tx, user.id, deck, {
               expectedVersion: item.expectedVersion,
               visibility: item.visibility ?? data.defaultVisibility,
@@ -654,11 +664,39 @@ export const POST = route(async (request, user) => {
             });
             results.push(published);
           }
+          publishingFolder = undefined;
           const publishedCount = results.filter((r) => !r.skipped).length;
           const skippedCount = results.length - publishedCount;
           return { ok: true, results, publishedCount, skippedCount };
-        }),
-      );
+        });
+        return NextResponse.json(result);
+      } catch (error) {
+        if (error instanceof AppError) throw error;
+        const cause = error instanceof DrizzleQueryError ? error.cause : error;
+        const code =
+          cause && typeof cause === "object" && "code" in cause
+            ? cause.code
+            : undefined;
+        const reference = randomUUID().slice(0, 8);
+        console.error("Batch publish failed", {
+          reference,
+          selected: deckIds.length,
+          stage: publishingFolder === undefined ? "transaction" : "folder",
+          errorType: cause instanceof Error ? cause.name : typeof cause,
+          sqlState:
+            typeof code === "string" && /^[0-9A-Z]{5}$/.test(code)
+              ? code
+              : undefined,
+        });
+        throw new AppError(
+          500,
+          publishingFolder === undefined
+            ? `批量发布未完成。错误编号 ${reference}。`
+            : `处理「${publishingFolder}」时批量发布未完成。错误编号 ${reference}。`,
+          "BATCH_PUBLISH_FAILED",
+          { reference },
+        );
+      }
     }
 
     if (data.action === "unpublish") {

@@ -651,12 +651,11 @@
   flex: 1 1 140px;
   min-width: 110px;
   max-width: 240px;
-  height: 30px;
-  min-height: 30px;
+  min-height: var(--field-min-height, 30px);
   padding: 4px 9px;
   border: 1px solid var(--border-control);
   border-radius: var(--radius-xs);
-  background: var(--surface);
+  background-color: var(--surface);
   color: var(--text);
   font-size: 0.79rem;
   line-height: 1.35;
@@ -669,19 +668,6 @@
 
 .concept-kv-extra-select {
   padding-right: 26px;
-}
-
-.concept-kv-extra-select:focus,
-.concept-kv-extra-select:focus-visible {
-  outline: none;
-  box-shadow: var(--shadow-inset);
-}
-
-html[data-focus-modality="keyboard"] .concept-kv-extra-select:focus-visible {
-  background-color: var(--focus-surface);
-  border-color: var(--border-accent);
-  box-shadow: var(--shadow-focus);
-  outline: none;
 }
 
 @media (min-width: 761px) and (hover: hover) and (pointer: fine) {
