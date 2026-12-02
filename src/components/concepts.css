@@ -157,12 +157,12 @@
   width: clamp(150px, 28%, 250px);
   min-width: 150px;
   max-width: 250px;
-  padding: 14px 16px 14px 18px;
+  padding: 8px 14px 8px 16px;
   border-right: 1px solid var(--border-subtle);
 }
 
 .concept-cell-def {
-  padding: 14px 18px;
+  padding: 8px 12px 8px 16px;
   position: relative;
 }
 
@@ -269,9 +269,18 @@
   transition: color var(--dur-fast) ease;
 }
 
+.concept-definition {
+  --concept-control-width: 28px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--concept-control-width);
+  align-items: start;
+  column-gap: 6px;
+}
+
 .concept-def-body {
+  grid-area: 1 / 1;
   font-size: 0.915rem;
-  line-height: 1.72;
+  line-height: max(24px, 1.6em);
   color: var(--text);
   white-space: pre-wrap;
   overflow-wrap: break-word;
@@ -286,19 +295,32 @@
   overflow: hidden;
 }
 
+.concept-definition > .action-menu,
 .concept-expand-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-inline-size: 28px;
-  min-block-size: 24px;
-  margin-top: 4px;
-  padding: 0 6px;
+  grid-area: 1 / 2;
+}
+
+.concept-row-menu-btn,
+.concept-expand-btn {
+  display: grid;
+  place-items: center;
+  inline-size: var(--concept-control-width);
+  block-size: 24px;
+  padding: 0;
   border-radius: var(--radius-xs);
-  color: var(--muted);
+  color: var(--subtle);
   transition:
     background-color var(--dur-fast) ease,
     color var(--dur-fast) ease;
+}
+
+.concept-row-menu-btn[aria-expanded="true"] {
+  color: var(--accent-dark);
+  background: var(--accent-wash);
+}
+
+.concept-expand-btn {
+  align-self: end;
 }
 
 .concept-expand-btn svg {
@@ -307,37 +329,6 @@
 
 .concept-expand-btn.is-expanded svg {
   transform: rotate(180deg);
-}
-
-/* —— 静息如辞典、悬停浮现的精致行操作条 —— */
-.concept-row-actions {
-  position: absolute;
-  top: 10px;
-  right: 12px;
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 2px 3px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border);
-  background: var(--surface-glass-strong);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
-  box-shadow: var(--shadow-control);
-  opacity: 0;
-  pointer-events: none;
-  transform: translateY(-2px);
-  transition:
-    opacity var(--dur-fast) ease,
-    transform var(--dur-fast) var(--ease-smooth);
-}
-
-.concept-row:focus-within .concept-row-actions,
-.concept-row-actions:has(> .action-menu[open]),
-.concept-row.is-actions-pinned .concept-row-actions {
-  opacity: 1;
-  pointer-events: auto;
-  transform: translateY(0);
 }
 
 .concept-mention-list {
@@ -380,35 +371,6 @@
 .concept-mention-result > svg {
   flex-shrink: 0;
   color: var(--muted);
-}
-
-.concept-action-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  min-width: 28px;
-  height: 28px;
-  padding: 0 7px;
-  border-radius: var(--radius-xs);
-  color: var(--subtle);
-  font-size: 0.75rem;
-  font-weight: 500;
-  white-space: nowrap;
-  transition:
-    background-color var(--dur-fast) ease,
-    color var(--dur-fast) ease;
-}
-
-.concept-action-btn.is-danger {
-  color: var(--danger-text);
-}
-
-.concept-action-btn.is-confirm-danger {
-  background: var(--danger-bg);
-  color: var(--danger-text);
-  border: 1px solid var(--danger-border);
-  padding: 0 9px;
 }
 
 /* —— 轻量行内键值对（Key → Value）行 —— */
@@ -736,19 +698,6 @@
   .concept-row:not(.concept-kv-row):hover {
     background: color-mix(in oklab, var(--hover) 70%, transparent);
   }
-  .concept-row:not(.concept-kv-row):hover .concept-row-actions {
-    opacity: 1;
-    pointer-events: auto;
-    transform: translateY(0);
-  }
-  .concept-action-btn:hover {
-    background: var(--hover);
-    color: var(--text);
-  }
-  .concept-action-btn.is-danger:hover {
-    background: var(--danger-bg);
-    color: var(--danger-text);
-  }
   .concept-color-dot-btn:hover {
     background: var(--hover);
     transform: scale(1.08);
@@ -764,33 +713,14 @@
   .concept-path-badge:hover {
     color: var(--accent-dark);
   }
-  .concept-expand-btn:hover {
+  .concept-expand-btn:hover,
+  .concept-row-menu-btn:hover {
     background: var(--hover);
     color: var(--text);
   }
 }
 
 /* —— 触屏设备防缩放与始终可达操作 —— */
-@media (hover: none), (pointer: coarse) {
-  .concept-row-actions {
-    position: static;
-    opacity: 1;
-    pointer-events: auto;
-    transform: none;
-    margin-top: 10px;
-    padding: 0;
-    border: 0;
-    background: transparent;
-    backdrop-filter: none;
-    -webkit-backdrop-filter: none;
-    box-shadow: none;
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: flex-end;
-    gap: 4px;
-  }
-}
-
 html[data-input="touch"] .concept-kv-term-input,
 html[data-input="touch"] .concept-kv-def-input,
 html[data-input="touch"] .concept-kv-extra-input,
@@ -799,14 +729,8 @@ html[data-input="touch"] .concept-kv-extra-select-wrap .folder-picker-trigger {
   font-size: 16px;
 }
 
-html[data-input="touch"] .concept-action-btn {
-  min-height: 36px;
-  padding: 0 9px;
-}
-
-html[data-input="touch"] .concept-expand-btn {
-  min-inline-size: 36px;
-  min-block-size: 32px;
+html[data-input="touch"] .concept-definition {
+  --concept-control-width: 36px;
 }
 
 html[data-input="touch"] .concept-kv-more-btn,
@@ -869,12 +793,12 @@ html[data-input="touch"] .concept-kv-cancel-btn {
     min-width: 0;
     max-width: none;
     border-right: 0;
-    padding: 13px 14px 6px;
+    padding: 9px 12px 3px;
   }
 
   .concept-cell-def {
     width: 100%;
-    padding: 4px 14px 12px;
+    padding: 2px 12px 9px;
   }
 
   .concept-kv-term-cell {
@@ -925,26 +849,6 @@ html[data-input="touch"] .concept-kv-cancel-btn {
   .concept-kv-extra-colors {
     margin-left: 0;
     padding: 4px 5px 5px;
-  }
-
-  .concept-row-actions {
-    position: static;
-    opacity: 1;
-    pointer-events: auto;
-    transform: none;
-    margin-top: 10px;
-    padding: 6px 0 0;
-    border: 0;
-    border-top: 1px solid var(--border-subtle);
-    border-radius: 0;
-    background: transparent;
-    backdrop-filter: none;
-    -webkit-backdrop-filter: none;
-    box-shadow: none;
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: flex-end;
-    gap: 4px;
   }
 }
 

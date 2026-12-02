@@ -9,6 +9,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ReactNode,
 } from "react";
 import { flushSync } from "react-dom";
 import {
@@ -160,6 +161,30 @@ const QUICK_VIEW_TITLES: Record<LibraryQuickView, string> = {
   archived: "已归档",
   trash: "回收站",
 };
+
+function LibraryFolderLabel({
+  title,
+  detail,
+  status,
+}: {
+  title: string;
+  detail: string;
+  status?: ReactNode;
+}) {
+  return (
+    <span className="library-folder-info">
+      <strong className="library-folder-name" title={title}>
+        {title}
+      </strong>
+      <span className="library-folder-detail">
+        <small className="library-folder-meta muted" title={detail}>
+          {detail}
+        </small>
+        {status}
+      </span>
+    </span>
+  );
+}
 
 export function Library({
   data,
@@ -1420,6 +1445,16 @@ export function Library({
                       const isPublished =
                         folder.publishedVersion > 0 &&
                         folder.visibility !== "private";
+                      const hasChanges = folder.publishStatus === "changes";
+                      const visibility = folder.visibility === "public" ? "公开" : "链接";
+                      const detail = [
+                        `${folder.count} 条资料`,
+                        folder.due > 0 ? `${folder.due} 待复习` : null,
+                        isPublished ? visibility : null,
+                        isPublished ? folder.releaseLabel : null,
+                      ]
+                        .filter(Boolean)
+                        .join(" · ");
                       return (
                         <div
                           key={folder.id}
@@ -1484,24 +1519,14 @@ export function Library({
                             <span className="library-folder-icon">
                               <Folder size={18} />
                             </span>
-                            <span className="library-folder-info">
-                              <strong className="library-folder-name">
-                                {folder.title}
-                              </strong>
-                              <small className="muted">
-                                {folder.count} 条资料
-                                {folder.due > 0
-                                  ? ` · ${folder.due} 待复习`
-                                  : ""}
-                                {isPublished &&
-                                  (folder.visibility === "public"
-                                    ? ` · 公开${folder.releaseLabel ? ` · ${folder.releaseLabel}` : ""}`
-                                    : ` · 链接${folder.releaseLabel ? ` · ${folder.releaseLabel}` : ""}`)}
-                                {folder.publishStatus === "changes" &&
-                                  " · 待更新"}
-                              </small>
-                            </span>
-                            {isPublished && (
+                            <LibraryFolderLabel
+                              title={folder.title}
+                              detail={detail}
+                              status={hasChanges && (
+                                <span className="pill-badge is-warn">待更新</span>
+                              )}
+                            />
+                            {isPublished && !hasChanges && (
                               <span className="library-folder-pub-icon">
                                 {folder.visibility === "public" ? (
                                   <Globe size={13} />
@@ -1612,18 +1637,13 @@ export function Library({
                             <span className="library-folder-icon is-sub">
                               <Rss size={16} />
                             </span>
-                            <span className="library-folder-info">
-                              <strong className="library-folder-name">
-                                {sub.title}
-                              </strong>
-                              <small className="muted">
-                                订阅 · {sub.ownerName} · {sub.count} 条资料
-                                {sub.pendingUpdate ? " · 有更新" : ""}
-                              </small>
-                            </span>
-                            {Boolean(sub.pendingUpdate) && (
-                              <span className="pill-badge is-accent">更新</span>
-                            )}
+                            <LibraryFolderLabel
+                              title={sub.title}
+                              detail={`${sub.count} 条资料 · 订阅 · ${sub.ownerName}`}
+                              status={Boolean(sub.pendingUpdate) && (
+                                <span className="pill-badge is-accent">更新</span>
+                              )}
+                            />
                           </button>
                           {!selectMode && (
                             <ActionMenu label={`订阅 ${sub.title} 的操作`}>
@@ -1684,15 +1704,10 @@ export function Library({
                           <span className="library-folder-icon">
                             <Folder size={17} />
                           </span>
-                          <span className="library-folder-info">
-                            <strong className="library-folder-name">
-                              {grp.title}
-                            </strong>
-                            <small className="muted">
-                              {subGroupTree.counts.get(grp.id) ?? 0} 条资料 ·
-                              只读
-                            </small>
-                          </span>
+                          <LibraryFolderLabel
+                            title={grp.title}
+                            detail={`${subGroupTree.counts.get(grp.id) ?? 0} 条资料 · 只读`}
+                          />
                           <ChevronRight size={14} className="muted" />
                         </button>
                       </div>

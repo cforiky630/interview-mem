@@ -88,6 +88,7 @@ import {
 } from "./concept-folder-dialogs";
 import { ActionMenu } from "./ui/action-menu";
 import { Button } from "./ui/button";
+import { ConfirmDialog } from "./ui/confirm-dialog";
 import { Dialog } from "./ui/dialog";
 import { FolderBreadcrumbs } from "./folder-breadcrumbs";
 import { ConceptFolderPickerField } from "./folder-picker";
@@ -799,17 +800,15 @@ const ConceptDisplayRow = memo(function ConceptDisplayRow({
   isFocused,
   isSelected,
   selectMode,
-  isConfirmingDelete,
-  isDeleting,
   deletingAny,
   setRowRef,
   onStartEdit,
   onOpenMove,
   onOpenQuestion,
   onFindMentions,
+  onShowSources,
   onOpenFolder,
-  onStartConfirmDelete,
-  onConfirmDelete,
+  onDelete,
   onToggleSelect,
   onDragStartConcept,
   onPointerDownConcept,
@@ -823,17 +822,15 @@ const ConceptDisplayRow = memo(function ConceptDisplayRow({
   isFocused: boolean;
   isSelected: boolean;
   selectMode: boolean;
-  isConfirmingDelete: boolean;
-  isDeleting: boolean;
   deletingAny: boolean;
   setRowRef: (id: string, el: HTMLTableRowElement | null) => void;
   onStartEdit: (concept: ConceptView) => void;
   onOpenMove: (concept: ConceptView) => void;
   onOpenQuestion: (q: QuestionView) => void;
   onFindMentions: (conceptId: string) => void;
+  onShowSources: (conceptId: string) => void;
   onOpenFolder: (folderId: string | null) => void;
-  onStartConfirmDelete: (id: string) => void;
-  onConfirmDelete: (concept: ConceptView) => void;
+  onDelete: (concept: ConceptView) => void;
   onToggleSelect: (id: string) => void;
   onDragStartConcept: (e: React.DragEvent, id: string) => void;
   onPointerDownConcept: (e: React.PointerEvent, id: string) => void;
@@ -849,18 +846,21 @@ const ConceptDisplayRow = memo(function ConceptDisplayRow({
     sourceQuestions?.size === 1 ? sourceQuestions.values().next().value : undefined;
 
   useEffect(() => {
-    if (expanded) return;
     const el = defRef.current;
     if (!el) return;
     const measure = () => {
-      setCanExpand(el.scrollHeight > el.clientHeight + 1);
+      if (!el.clientHeight) return;
+      const lineHeight = Number.parseFloat(getComputedStyle(el).lineHeight);
+      const overflow = el.scrollHeight > lineHeight * 2 + 1;
+      setCanExpand(overflow);
+      if (!overflow) setExpanded(false);
     };
     measure();
     if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(measure);
     observer.observe(el);
     return () => observer.disconnect();
-  }, [expanded, concept.definition]);
+  }, [concept.definition]);
 
   return (
     <tr
@@ -871,10 +871,13 @@ const ConceptDisplayRow = memo(function ConceptDisplayRow({
         "concept-row",
         isFocused && "is-focused",
         isSelected && "is-selected",
-        isConfirmingDelete && "is-actions-pinned",
       )}
       onDragStart={(e) => onDragStartConcept(e, concept.id)}
-      onPointerDown={(e) => onPointerDownConcept(e, concept.id)}
+      onPointerDown={(e) => {
+        if (!(e.target as Element).closest("button, summary, a")) {
+          onPointerDownConcept(e, concept.id);
+        }
+      }}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
       onPointerCancel={onPointerCancel}
@@ -883,7 +886,7 @@ const ConceptDisplayRow = memo(function ConceptDisplayRow({
       }}
       onDoubleClick={(e) => {
         if (selectMode) return;
-        if ((e.target as HTMLElement).closest("button, input, textarea, a")) {
+        if ((e.target as Element).closest("button, summary, input, textarea, a")) {
           return;
         }
         onStartEdit(concept);
@@ -934,133 +937,82 @@ const ConceptDisplayRow = memo(function ConceptDisplayRow({
       </td>
 
       <td className="concept-cell-def">
-        <div
-          ref={defRef}
-          id={defId}
-          className={cn("concept-def-body", !expanded && "is-clamped")}
-        >
-          {concept.definition}
-        </div>
-        {(canExpand || expanded) && (
-          <button
-            type="button"
-            className={cn("concept-expand-btn", expanded && "is-expanded")}
-            aria-expanded={expanded}
-            aria-controls={defId}
-            aria-label={
-              expanded
-                ? `收起 ${concept.term} 完整释义`
-                : `展开 ${concept.term} 完整释义`
-            }
-            title={expanded ? "收起释义" : "展开全部释义"}
-            onClick={(e) => {
-              e.stopPropagation();
-              setExpanded((v) => !v);
-            }}
-          >
-            <ChevronDown size={15} aria-hidden="true" />
-          </button>
-        )}
-
-        {!selectMode && (
+        <div className="concept-definition">
           <div
-            className="concept-row-actions"
-            onClick={(e) => e.stopPropagation()}
+            ref={defRef}
+            id={defId}
+            className={cn("concept-def-body", !expanded && "is-clamped")}
           >
-            <button
-              type="button"
-              className="concept-action-btn"
-              aria-label={`编辑 ${concept.term}`}
-              title="编辑"
-              disabled={deletingAny}
-              onClick={() => onStartEdit(concept)}
-            >
-              <PencilLine size={13} />
-              <span>编辑</span>
-            </button>
-
-            <button
-              type="button"
-              className="concept-action-btn"
-              aria-label={`移动 ${concept.term} 到文件夹`}
-              title="移动到文件夹"
-              disabled={deletingAny}
-              onClick={() => onOpenMove(concept)}
-            >
-              <FolderInput size={13} />
-              <span>移动</span>
-            </button>
-
-            {sourceQuestion && (
-              <button
-                type="button"
-                className="concept-action-btn"
-                aria-label={`查看来源题：${sourceQuestion.title}`}
-                title={`来源题：${sourceQuestion.title}`}
-                onClick={() => onOpenQuestion(sourceQuestion)}
-              >
-                <ArrowUpRight size={13} />
-                <span>来源题</span>
-              </button>
-            )}
-            <button
-              type="button"
-              className="concept-action-btn"
-              title="查找提及此概念的题目"
-              aria-label={`查找提及 ${concept.term} 的题目`}
-              onClick={() => onFindMentions(concept.id)}
-            >
-              <Search size={13} />
-              <span>提及</span>
-            </button>
-            {sourceQuestions && sourceQuestions.size > 1 && (
-              <ActionMenu
-                label={`查看 ${concept.term} 的来源题（${sourceQuestions.size}）`}
-                triggerClassName="concept-action-btn"
-                triggerContent={
-                  <>
-                    <ArrowUpRight size={13} />
-                    <span>来源题</span>
-                  </>
-                }
-              >
-                {Array.from(sourceQuestions.values(), (question) => (
-                  <button
-                    type="button"
-                    key={question.id}
-                    onClick={() => onOpenQuestion(question)}
-                  >
-                    <ArrowUpRight size={13} />
-                    <span>{question.title}</span>
-                  </button>
-                ))}
-              </ActionMenu>
-            )}
-
-            {isConfirmingDelete ? (
-              <button
-                type="button"
-                className="concept-action-btn is-confirm-danger"
-                disabled={isDeleting}
-                onClick={() => onConfirmDelete(concept)}
-              >
-                {isDeleting && <Loader2 size={12} className="spin" />}
-                确认删除
-              </button>
-            ) : (
-              <button
-                type="button"
-                className="concept-action-btn is-danger"
-                aria-label={`删除 ${concept.term}`}
-                title="删除"
-                disabled={deletingAny}
-                onClick={() => onStartConfirmDelete(concept.id)}
-              >
-                <Trash2 size={13} />
-              </button>
-            )}
+            {concept.definition}
           </div>
-        )}
+          {!selectMode && (
+            <ActionMenu
+              label={`概念 ${concept.term} 的操作`}
+              triggerClassName="concept-row-menu-btn"
+            >
+              <button
+                type="button"
+                disabled={deletingAny}
+                onClick={() => onStartEdit(concept)}
+              >
+                <PencilLine size={14} /> 编辑
+              </button>
+              <button
+                type="button"
+                disabled={deletingAny}
+                onClick={() => onOpenMove(concept)}
+              >
+                <FolderInput size={14} /> 移动到文件夹…
+              </button>
+              <button type="button" onClick={() => onFindMentions(concept.id)}>
+                <Search size={14} /> 查找提及的题目
+              </button>
+              {sourceQuestions && sourceQuestions.size > 0 && (
+                <button
+                  type="button"
+                  title={sourceQuestion?.title}
+                  onClick={() => {
+                    if (sourceQuestion) onOpenQuestion(sourceQuestion);
+                    else onShowSources(concept.id);
+                  }}
+                >
+                  <ArrowUpRight size={14} />
+                  {sourceQuestion
+                    ? "查看来源题"
+                    : `查看来源题（${sourceQuestions.size}）`}
+                </button>
+              )}
+              <button
+                type="button"
+                className="danger-text"
+                disabled={deletingAny}
+                onClick={() => onDelete(concept)}
+              >
+                <Trash2 size={14} /> 删除概念
+              </button>
+            </ActionMenu>
+          )}
+          {canExpand && (
+            <button
+              type="button"
+              className={cn("concept-expand-btn", expanded && "is-expanded")}
+              aria-expanded={expanded}
+              aria-controls={defId}
+              aria-label={
+                expanded
+                  ? `收起 ${concept.term} 完整释义`
+                  : `展开 ${concept.term} 完整释义`
+              }
+              title={expanded ? "收起释义" : "展开全部释义"}
+              onClick={(e) => {
+                e.stopPropagation();
+                setExpanded((v) => !v);
+              }}
+            >
+              <ChevronDown size={15} aria-hidden="true" />
+            </button>
+          )}
+        </div>
       </td>
     </tr>
   );
@@ -1096,8 +1048,21 @@ export function ConceptsView({
   );
   const activeFolder = folderId ? (index.byId.get(folderId) ?? null) : null;
   const currentFolderId = activeFolder ? activeFolder.id : null;
-  const [mentionId, setMentionId] = useState<string | null>(null);
-  const mentionedConcept = concepts.find((concept) => concept.id === mentionId);
+  const [questionList, setQuestionList] = useState<{
+    id: string;
+    kind: "mentions" | "sources";
+  } | null>(null);
+  const questionListConcept = questionList
+    ? concepts.find((concept) => concept.id === questionList.id)
+    : undefined;
+  const mentionId = questionList?.kind === "mentions" ? questionList.id : null;
+  const mentionedConcept = mentionId ? questionListConcept : undefined;
+  const showMentions = useCallback((id: string) => {
+    setQuestionList({ id, kind: "mentions" });
+  }, []);
+  const showSources = useCallback((id: string) => {
+    setQuestionList({ id, kind: "sources" });
+  }, []);
   const [remoteMentions, setRemoteMentions] = useState<{ id: string; questions: Set<string> }>();
   useEffect(() => {
     if (!data.compact || !mentionId) return;
@@ -1145,8 +1110,7 @@ export function ConceptsView({
   const [createOpenNonce, setCreateOpenNonce] = useState(0);
   const [editingId, setEditingId] = useState<string | null>(null);
 
-  // Two-step delete state.
-  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [conceptToDelete, setConceptToDelete] = useState<ConceptView | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
   // Multi-select & drag-and-drop state.
@@ -1242,6 +1206,10 @@ export function ConceptsView({
       ),
     [annotationRows, data.concepts, data.questions],
   );
+  const showingSources = questionList?.kind === "sources";
+  const listedQuestions = showingSources
+    ? Array.from(conceptSources.get(questionList.id)?.values() ?? [])
+    : mentions;
 
   const legacyAnnotations = useMemo(() => {
     const items: { questionId: string; annotationId: string }[] = [];
@@ -1305,13 +1273,6 @@ export function ConceptsView({
   const atMaxFolderDepth =
     currentFolderId !== null &&
     index.depthOf(currentFolderId) >= MAX_FOLDER_DEPTH;
-
-  // Auto-reset 2-step delete confirmation after 3.5s.
-  useEffect(() => {
-    if (!confirmDeleteId) return;
-    const timer = window.setTimeout(() => setConfirmDeleteId(null), 3500);
-    return () => window.clearTimeout(timer);
-  }, [confirmDeleteId]);
 
   // Clean up timers on unmount.
   useEffect(() => {
@@ -1450,7 +1411,6 @@ export function ConceptsView({
   const handleStartEdit = useCallback(
     (concept: ConceptView) => {
       setCreateOpen(false);
-      setConfirmDeleteId(null);
       setEditingId(concept.id);
     },
     [],
@@ -1471,7 +1431,7 @@ export function ConceptsView({
       try {
         const res = await deleteConcept(mutate, concept.id);
         if (res) {
-          setConfirmDeleteId(null);
+          setConceptToDelete(null);
           setEditingId((prev) => (prev === concept.id ? null : prev));
           toast.success(`已删除概念「${concept.term}」。`);
         }
@@ -1480,13 +1440,6 @@ export function ConceptsView({
       }
     },
     [deletingId, mutate],
-  );
-
-  const handleConfirmDeleteClick = useCallback(
-    (concept: ConceptView) => {
-      void handleConfirmDeleteConcept(concept);
-    },
-    [handleConfirmDeleteConcept],
   );
 
   const toggleFolderSelect = useCallback((id: string) => {
@@ -2193,17 +2146,15 @@ export function ConceptsView({
                         isFocused={highlightedId === concept.id}
                         isSelected={selectedConceptIds.has(concept.id)}
                         selectMode={selectMode}
-                        isConfirmingDelete={confirmDeleteId === concept.id}
-                        isDeleting={deletingId === concept.id}
                         deletingAny={Boolean(deletingId)}
                         setRowRef={setRowRef}
                         onStartEdit={handleStartEdit}
                         onOpenMove={handleOpenMoveConcept}
                         onOpenQuestion={onOpenQuestion}
-                        onFindMentions={setMentionId}
+                        onFindMentions={showMentions}
+                        onShowSources={showSources}
                         onOpenFolder={onSelectFolder}
-                        onStartConfirmDelete={setConfirmDeleteId}
-                        onConfirmDelete={handleConfirmDeleteClick}
+                        onDelete={setConceptToDelete}
                         onToggleSelect={toggleConceptSelect}
                         onDragStartConcept={handleDragStartConcept}
                         onPointerDownConcept={handlePointerDownConcept}
@@ -2256,25 +2207,31 @@ export function ConceptsView({
         </section>
       </div>
 
-      {mentionedConcept && (
+      {questionListConcept && (
         <Dialog
           open
           onOpenChange={(open) => {
-            if (!open) setMentionId(null);
+            if (!open) setQuestionList(null);
           }}
-          title={`提及「${mentionedConcept.term}」的题目`}
-          description="按概念名称和别名匹配题目标题与正文。"
+          title={
+            showingSources
+              ? `「${questionListConcept.term}」的来源题`
+              : `提及「${questionListConcept.term}」的题目`
+          }
+          description={
+            showingSources ? undefined : "按概念名称和别名匹配题目标题与正文。"
+          }
         >
           <div className="dialog-form">
-            {mentions.length ? (
+            {listedQuestions.length ? (
               <ul className="concept-mention-list">
-                {mentions.map((question) => (
+                {listedQuestions.map((question) => (
                   <li key={question.id}>
                     <button
                       type="button"
                       className="concept-mention-result"
                       onClick={() => {
-                        setMentionId(null);
+                        setQuestionList(null);
                         onOpenQuestion(question);
                       }}
                     >
@@ -2288,10 +2245,28 @@ export function ConceptsView({
                 ))}
               </ul>
             ) : (
-              <p className="muted">当前资料里没有找到这个概念。</p>
+              <p className="muted">
+                {showingSources
+                  ? "暂无可打开的来源题。"
+                  : "当前资料里没有找到这个概念。"}
+              </p>
             )}
           </div>
         </Dialog>
+      )}
+      {conceptToDelete && (
+        <ConfirmDialog
+          open
+          onOpenChange={(open) => {
+            if (!open) setConceptToDelete(null);
+          }}
+          title="删除概念"
+          description={`确定删除「${conceptToDelete.term}」吗？`}
+          confirmLabel="删除概念"
+          variant="danger"
+          busy={deletingId === conceptToDelete.id}
+          onConfirm={() => handleConfirmDeleteConcept(conceptToDelete)}
+        />
       )}
       {createFolderParentId !== undefined && (
         <CreateConceptFolderDialog
