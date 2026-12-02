@@ -1,5 +1,5 @@
 import type { Metadata, Viewport } from "next";
-import { Toaster } from "sonner";
+import { AppToaster } from "@/components/app-toaster";
 import { DeviceProfileSync } from "@/lib/device-profile";
 import "@fontsource/cormorant-garamond/600-italic.css";
 import "@fontsource-variable/inter";
@@ -43,7 +43,7 @@ export default function RootLayout({
       <body>
         {children}
         <DeviceProfileSync />
-        <Toaster position="top-center" richColors closeButton />
+        <AppToaster />
       </body>
     </html>
   );
