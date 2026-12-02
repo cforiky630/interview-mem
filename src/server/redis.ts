@@ -3,7 +3,7 @@ import { AppError } from "./errors";
 
 const redisState = globalThis as unknown as {
   interviewRedisClient?: Redis | null;
-  interviewMemoryThrottle?: Map<string, { value: number; expiresAt: number }>;
+  shiyiMemoryThrottle?: Map<string, { value: number; expiresAt: number }>;
 };
 
 const INCR_FIXED_WINDOW_LUA = `
@@ -54,8 +54,8 @@ export function createBetterAuthSecondaryStorage(redis: Redis) {
 }
 
 function memMap() {
-  redisState.interviewMemoryThrottle ??= new Map();
-  const map = redisState.interviewMemoryThrottle;
+  redisState.shiyiMemoryThrottle ??= new Map();
+  const map = redisState.shiyiMemoryThrottle;
   if (map.size > 5000) {
     const now = Date.now();
     for (const [k, v] of map) {
