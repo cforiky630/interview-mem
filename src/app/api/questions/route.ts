@@ -230,13 +230,7 @@ export const GET = route(async (request, user) => {
     new URL(request.url).searchParams.get("id"),
   );
   const db = await getDb();
-  const detail = await db.transaction(
-    (tx) => readQuestionDetail(user.id, id, tx),
-    {
-      isolationLevel: "repeatable read",
-      accessMode: "read only",
-    },
-  );
+  const detail = await readQuestionDetail(user.id, id, db);
   return NextResponse.json(detail);
 });
 

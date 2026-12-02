@@ -1229,6 +1229,20 @@ function detailVersions(question: QuestionView): QuestionDetailVersions {
   return { revision, noteVersion, annotationsVersion };
 }
 
+function questionLoadKey(sessionId: string, q: QuestionView): string {
+  const target = q.detailTarget ?? q;
+  return [
+    sessionId,
+    q.id,
+    target.revision,
+    q.releaseVersion ?? "",
+    q.duplicateKey ?? "",
+    target.noteVersion,
+    target.annotationsVersion,
+    q.studyVersion,
+  ].join(":");
+}
+
 export function detailCoversWorkspaceState(
   latest: QuestionView,
   detail: QuestionDetail,
@@ -1416,6 +1430,9 @@ export function useWorkspaceSync(
   const firstLoad = useRef(true);
   const reconcile = useRef(false);
   const indexRequest = useRef<Promise<Workspace | null> | null>(null);
+  const questionLoads = useRef(
+    new Map<string, { key: string; promise: Promise<boolean> }>(),
+  );
   // Incoming workspace snapshots update the confirmed state while clicks are pending.
   const favoriteWrites = useRef(new Map<string, boolean>());
   const [favoriteOverrides, setFavoriteOverrides] = useState<
@@ -1429,9 +1446,11 @@ export function useWorkspaceSync(
   useEffect(() => {
     const controller = new AbortController();
     lifetime.current = controller;
+    const loads = questionLoads.current;
     return () => {
       controller.abort();
       refreshAbort.current?.abort();
+      loads.clear();
       lifetime.current = null;
     };
   }, []);
@@ -1600,66 +1619,85 @@ export function useWorkspaceSync(
         (question) => question.id === id,
       );
       if (!signal || signal.aborted || !before) return false;
-      const epoch = mutationEpoch.current;
-      try {
-        const detail = await api<QuestionDetail>(
-          "/api/questions?id=" + encodeURIComponent(id),
-          undefined,
-          {
-            userId: sessionId,
-            signal,
-          },
-        );
-        const current = dataRef.current;
-        if (signal.aborted || !current) return false;
-        const latest = current.questions.find((question) => question.id === id);
-        if (
-          !latest ||
-          !detailCoversWorkspaceState(latest, detail) ||
-          latest.releaseVersion !== before.releaseVersion ||
-          latest.duplicateKey !== before.duplicateKey
-        )
-          return Boolean(latest && latest.detailLoaded !== false);
-        if (
-          !force &&
-          latest.detailLoaded === true &&
-          !latest.detailStale &&
-          latest !== before
-        )
-          return true;
-        const hydrated: QuestionView = {
-          ...latest,
-          ...detail,
-          detailLoaded: true,
-          detailStale: false,
-          detailTarget: undefined,
-          deckId: latest.deckId,
-          groupId: latest.groupId,
-          position: latest.position,
-          favorite:
-            epoch !== mutationEpoch.current ||
-            latest.favorite !== before.favorite
-              ? latest.favorite
-              : detail.favorite,
-          hasAnswer: Boolean(detail.answer.trim()),
-          noteLength: detail.note.trim().length,
-          annotationCount: detail.annotations.length,
-        };
-        setData({
-          ...current,
-          questions: current.questions.map((question) =>
-            question === latest ? hydrated : question,
-          ),
-        });
+      if (!force && before.detailLoaded !== false && !before.detailStale) {
         return true;
-      } catch (error) {
-        if (!signal.aborted && error instanceof RequestError) {
-          if (error.status === 401 || error.code === "ACCOUNT_CHANGED")
-            window.location.reload();
-          if (error.status === 404) void refresh(true);
-        }
-        return false;
       }
+      const key = questionLoadKey(sessionId, before);
+      if (!force) {
+        const existing = questionLoads.current.get(id);
+        if (existing && existing.key === key) return existing.promise;
+      }
+      const epoch = mutationEpoch.current;
+      const promise = (async () => {
+        try {
+          const detail = await api<QuestionDetail>(
+            "/api/questions?id=" + encodeURIComponent(id),
+            undefined,
+            {
+              userId: sessionId,
+              signal,
+            },
+          );
+          const current = dataRef.current;
+          if (signal.aborted || !current) return false;
+          const latest = current.questions.find(
+            (question) => question.id === id,
+          );
+          if (
+            !latest ||
+            !detailCoversWorkspaceState(latest, detail) ||
+            latest.releaseVersion !== before.releaseVersion ||
+            latest.duplicateKey !== before.duplicateKey
+          )
+            return Boolean(latest && latest.detailLoaded !== false);
+          if (
+            !force &&
+            latest.detailLoaded === true &&
+            !latest.detailStale &&
+            latest !== before
+          )
+            return true;
+          const hydrated: QuestionView = {
+            ...latest,
+            ...detail,
+            detailLoaded: true,
+            detailStale: false,
+            detailTarget: undefined,
+            deckId: latest.deckId,
+            groupId: latest.groupId,
+            position: latest.position,
+            favorite:
+              epoch !== mutationEpoch.current ||
+              latest.favorite !== before.favorite
+                ? latest.favorite
+                : detail.favorite,
+            hasAnswer: Boolean(detail.answer.trim()),
+            noteLength: detail.note.trim().length,
+            annotationCount: detail.annotations.length,
+          };
+          setData({
+            ...current,
+            questions: current.questions.map((question) =>
+              question === latest ? hydrated : question,
+            ),
+          });
+          return true;
+        } catch (error) {
+          if (!signal.aborted && error instanceof RequestError) {
+            if (error.status === 401 || error.code === "ACCOUNT_CHANGED")
+              window.location.reload();
+            if (error.status === 404) void refresh(true);
+          }
+          return false;
+        }
+      })();
+      questionLoads.current.set(id, { key, promise });
+      void promise.finally(() => {
+        if (questionLoads.current.get(id)?.promise === promise) {
+          questionLoads.current.delete(id);
+        }
+      });
+      return promise;
     },
     [refresh, sessionId, setData],
   );

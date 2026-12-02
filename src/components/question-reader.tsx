@@ -201,6 +201,9 @@ export function QuestionReader({
   onJumpQuestion,
   onOpenFolder,
   onOpenConcept,
+  detailLoading = false,
+  detailError = false,
+  onRetryDetail,
 }: {
   question: QuestionView;
   data: Workspace;
@@ -242,6 +245,9 @@ export function QuestionReader({
   onJumpQuestion?: (q: ReadingOutlineItem) => void;
   onOpenFolder?: (folderId: string | null) => void;
   onOpenConcept?: (conceptId: string) => void;
+  detailLoading?: boolean;
+  detailError?: boolean;
+  onRetryDetail?: () => void;
 }) {
   const device = useDeviceProfile();
   const [outlineOpen, setOutlineOpen] = useState(false);
@@ -282,19 +288,21 @@ export function QuestionReader({
   const restoreAnnotationsAfterAiRef = useRef(false);
   const prevAiDockedRef = useRef(Boolean(aiDocked));
   const pulseTimerRef = useRef<number | null>(null);
+  const answerText = detailLoading ? "" : question.answer;
   const noteMeta = useMemo(
-    () => markdownDocument(question.answer),
-    [question.answer],
+    () => markdownDocument(answerText),
+    [answerText],
   );
   const mergedTags = useMemo(
     () => mergeQuestionTags(question.tags, noteMeta.tags),
     [question.tags, noteMeta.tags],
   );
   const documentView = useMemo(
-    () => studyDocument(revealed ? question.answer : "", question.title),
-    [question.answer, question.title, revealed],
+    () =>
+      studyDocument(revealed && !detailLoading ? question.answer : "", question.title),
+    [question.answer, question.title, revealed, detailLoading],
   );
-  const canInlineEdit = !review && question.isOwner;
+  const canInlineEdit = !review && question.isOwner && !detailLoading;
   const [tab, setTab] = useState<ReaderTab>("answer");
   const [inputMode, setInputMode] = useState<"written" | "oral">("written");
   const [answer, setAnswer] = useState("");
@@ -339,13 +347,17 @@ export function QuestionReader({
   editBusyRef.current = editBusy;
   const commitTitleRef = useRef<() => void>(() => {});
   const editorDraftKey = `shiyi:editor:${data.user.id}:${question.id}`;
+  const detailHydratedRef = useRef(!detailLoading);
+  const restoredSyncRef = useRef(false);
   const draftSavedRef = useRef(false);
   const draftLoadedRef = useRef(false);
   const editDirty =
-    editDraft.title !== question.title ||
-    editDraft.answer !== question.answer ||
-    editDraft.tags !== question.tags.join(", ") ||
-    editDraft.major;
+    detailHydratedRef.current &&
+    !detailLoading &&
+    (editDraft.title !== question.title ||
+      editDraft.answer !== question.answer ||
+      editDraft.tags !== question.tags.join(", ") ||
+      editDraft.major);
   const editDirtyRef = useRef(editDirty);
   editDirtyRef.current = editDirty;
   const latestDraftRef = useRef(editDraft);
@@ -384,8 +396,11 @@ export function QuestionReader({
   }, [editingTitle, editingAnswer, editingNote]);
   useEffect(() => {
     if (!canInlineEdit) return;
+    detailHydratedRef.current = true;
+    restoredSyncRef.current = false;
     draftLoadedRef.current = false;
     draftSavedRef.current = false;
+    let restoredFromStorage = false;
     try {
       const value = JSON.parse(
         readPracticeDraft(editorDraftKey) || "null",
@@ -412,6 +427,8 @@ export function QuestionReader({
             keepWhole: value.keepWhole === true,
           });
           setRestoredDraft(true);
+          restoredSyncRef.current = true;
+          restoredFromStorage = true;
         } else {
           savePracticeDraft(editorDraftKey, "");
           setRestoredDraft(false);
@@ -419,6 +436,17 @@ export function QuestionReader({
       }
     } catch {
       /* Ignore malformed local editor draft. */
+    }
+    if (!restoredFromStorage) {
+      setEditDraft({
+        title: question.title,
+        answer: question.answer,
+        tags: question.tags.join(", "),
+        major: false,
+        baseRevision: question.revision,
+        pasted: false,
+        keepWhole: false,
+      });
     }
     draftLoadedRef.current = true;
     return () => {
@@ -430,9 +458,11 @@ export function QuestionReader({
   useEffect(() => {
     if (
       !canInlineEdit ||
+      !detailHydratedRef.current ||
       editingTitle ||
       editingAnswer ||
       restoredDraft ||
+      restoredSyncRef.current ||
       editDirty
     )
       return;
@@ -1766,7 +1796,30 @@ export function QuestionReader({
         aria-labelledby={`reader-tab-${tab}`}
         ref={answerRef}
       >
-        {tab === "answer" &&
+        {detailLoading ? (
+          detailError ? (
+            <div className="reader-detail-state" role="alert">
+              <p>暂时无法读取正文内容</p>
+              {onRetryDetail && (
+                <Button variant="outline" size="sm" onClick={onRetryDetail}>
+                  重试
+                </Button>
+              )}
+            </div>
+          ) : (
+            <div
+              className="reader-detail-loading"
+              role="status"
+              aria-label="正在读取正文"
+            >
+              <span className="reader-skeleton-line" />
+              <span className="reader-skeleton-line is-medium" />
+              <span className="reader-skeleton-line is-short" />
+            </div>
+          )
+        ) : (
+          <>
+            {tab === "answer" &&
           (canInlineEdit && editingAnswer ? (
             <InlineAnswerEditor
               question={question}
@@ -1995,6 +2048,8 @@ export function QuestionReader({
             </p>
           </section>
         )}
+          </>
+        )}
       </div>
     </>
   ) : null;
@@ -2198,13 +2253,13 @@ export function QuestionReader({
                     移动到文件夹
                   </button>
                 )}
-                {question.isOwner && (
+                {question.isOwner && !detailLoading && (
                   <button onClick={() => setSourceOpen(true)}>
                     <BookOpen size={15} />
                     查看导入原文
                   </button>
                 )}
-                {question.isOwner && !review && (
+                {question.isOwner && !review && !detailLoading && (
                   <button
                     onClick={() => {
                       setTab("answer");
@@ -2479,6 +2534,7 @@ export function QuestionReader({
                 {!review &&
                   !editingTitle &&
                   !editingAnswer &&
+                  !detailLoading &&
                   !question.archived &&
                   !!question.answer.trim() && (
                     <Button
@@ -2630,23 +2686,34 @@ export function QuestionReader({
               }
               className="annotations-rail-shell"
             >
-              <QuestionAnnotationsPanel
-                open={hasDesktopAnnotationsOpen}
-                question={question}
-                concepts={concepts}
-                conceptFolders={conceptFolders}
-                userId={data.user.id}
-                mutate={mutate}
-                pendingQuote={pendingQuote}
-                activeAnnotationId={activeAnnotationId}
-                unmatchedIds={unmatchedIds}
-                onClearPendingQuote={() => setPendingQuote(null)}
-                onSelectAnnotation={handleSelectAnnotation}
-                onClose={() => setAnnotationsVisible(false)}
-                onEditingChange={setAnnotationEditing}
-                onSwitchToNotes={switchToNotesTab}
-                onOpenConcept={onOpenConcept}
-              />
+              {detailLoading ? (
+                <div
+                  className="reader-detail-loading is-rail"
+                  role="status"
+                  aria-label="正在读取批注"
+                >
+                  <span className="reader-skeleton-line" />
+                  <span className="reader-skeleton-line is-medium" />
+                </div>
+              ) : (
+                <QuestionAnnotationsPanel
+                  open={hasDesktopAnnotationsOpen}
+                  question={question}
+                  concepts={concepts}
+                  conceptFolders={conceptFolders}
+                  userId={data.user.id}
+                  mutate={mutate}
+                  pendingQuote={pendingQuote}
+                  activeAnnotationId={activeAnnotationId}
+                  unmatchedIds={unmatchedIds}
+                  onClearPendingQuote={() => setPendingQuote(null)}
+                  onSelectAnnotation={handleSelectAnnotation}
+                  onClose={() => setAnnotationsVisible(false)}
+                  onEditingChange={setAnnotationEditing}
+                  onSwitchToNotes={switchToNotesTab}
+                  onOpenConcept={onOpenConcept}
+                />
+              )}
             </div>
           )}
         </div>
@@ -2934,33 +3001,44 @@ export function QuestionReader({
             aria-label="批注与笔记"
           >
             <div className="sheet-grabber" aria-hidden="true" />
-            <QuestionAnnotationsPanel
-              open={mobileAnnotationsOpen}
-              question={question}
-              concepts={concepts}
-              conceptFolders={conceptFolders}
-              userId={data.user.id}
-              mutate={mutate}
-              pendingQuote={pendingQuote}
-              activeAnnotationId={activeAnnotationId}
-              unmatchedIds={unmatchedIds}
-              onClearPendingQuote={() => setPendingQuote(null)}
-              onSelectAnnotation={handleSelectAnnotation}
-              onClose={() => setAnnotationsVisible(false)}
-              onEditingChange={setAnnotationEditing}
-              onSwitchToNotes={() => {
-                setAnnotationsVisible(false);
-                switchToNotesTab();
-              }}
-              onOpenConcept={
-                onOpenConcept
-                  ? (conceptId) => {
-                      setAnnotationsVisible(false);
-                      onOpenConcept(conceptId);
-                    }
-                  : undefined
-              }
-            />
+            {detailLoading ? (
+              <div
+                className="reader-detail-loading is-rail"
+                role="status"
+                aria-label="正在读取批注"
+              >
+                <span className="reader-skeleton-line" />
+                <span className="reader-skeleton-line is-medium" />
+              </div>
+            ) : (
+              <QuestionAnnotationsPanel
+                open={mobileAnnotationsOpen}
+                question={question}
+                concepts={concepts}
+                conceptFolders={conceptFolders}
+                userId={data.user.id}
+                mutate={mutate}
+                pendingQuote={pendingQuote}
+                activeAnnotationId={activeAnnotationId}
+                unmatchedIds={unmatchedIds}
+                onClearPendingQuote={() => setPendingQuote(null)}
+                onSelectAnnotation={handleSelectAnnotation}
+                onClose={() => setAnnotationsVisible(false)}
+                onEditingChange={setAnnotationEditing}
+                onSwitchToNotes={() => {
+                  setAnnotationsVisible(false);
+                  switchToNotesTab();
+                }}
+                onOpenConcept={
+                  onOpenConcept
+                    ? (conceptId) => {
+                        setAnnotationsVisible(false);
+                        onOpenConcept(conceptId);
+                      }
+                    : undefined
+                }
+              />
+            )}
           </div>
         </>
       )}

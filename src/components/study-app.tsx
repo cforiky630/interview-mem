@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
   useTransition,
+  type ComponentProps,
   type CSSProperties,
 } from "react";
 import dynamic from "next/dynamic";
@@ -30,6 +31,8 @@ import {
   Moon,
   X,
   ArrowLeft,
+  ChevronLeft,
+  ChevronRight,
   Plug,
   Sparkles,
   Folder,
@@ -141,19 +144,221 @@ const AiIsland = dynamic(
   () => import("./ai-island").then((m) => m.AiIsland),
   { ssr: false },
 );
-const QuestionReader = dynamic(
-  () => import("./question-reader").then((m) => m.QuestionReader),
-  {
-    loading: () => (
+type QuestionReaderModule = {
+  QuestionReader: typeof import("./question-reader").QuestionReader;
+  ReviewComplete: typeof import("./question-reader").ReviewComplete;
+};
+let loadedQuestionReaderModule: QuestionReaderModule | null = null;
+let questionReaderPromise: Promise<QuestionReaderModule> | null = null;
+
+function preloadQuestionReader(): Promise<QuestionReaderModule> {
+  if (loadedQuestionReaderModule) {
+    return Promise.resolve(loadedQuestionReaderModule);
+  }
+  if (!questionReaderPromise) {
+    questionReaderPromise = import("./question-reader")
+      .then((mod) => {
+        const loaded = {
+          QuestionReader: mod.QuestionReader,
+          ReviewComplete: mod.ReviewComplete,
+        };
+        loadedQuestionReaderModule = loaded;
+        return loaded;
+      })
+      .catch((error) => {
+        questionReaderPromise = null;
+        throw error;
+      });
+  }
+  return questionReaderPromise;
+}
+
+function QuestionReaderShell({
+  question,
+  onBack,
+  backLabel = "返回资料",
+  prevNext,
+  detailError,
+  onRetry,
+}: {
+  question: QuestionView;
+  onBack: () => void;
+  backLabel?: string;
+  prevNext?: ComponentProps<
+    typeof import("./question-reader").QuestionReader
+  >["prevNext"];
+  detailError: boolean;
+  onRetry?: () => void;
+}) {
+  return (
+    <div className="reader-layout notebook-reader">
+      <div className="reader-body">
+        <div className="reader-toolbar">
+          <button type="button" className="back-link" onClick={onBack}>
+            <ArrowLeft size={16} />
+            {backLabel}
+          </button>
+          {prevNext && prevNext.total > 1 && (
+            <div className="reader-outline-wrap">
+              <div className="reader-step-nav" role="group" aria-label="切换上下题">
+                <button
+                  type="button"
+                  className="icon-button"
+                  disabled={!prevNext.hasPrev}
+                  aria-label="上一题"
+                  onClick={prevNext.onPrev}
+                >
+                  <ChevronLeft size={15} />
+                </button>
+                <span className="reader-step-count">
+                  {prevNext.index + 1}/{prevNext.total}
+                </span>
+                <button
+                  type="button"
+                  className="icon-button"
+                  disabled={!prevNext.hasNext}
+                  aria-label="下一题"
+                  onClick={prevNext.onNext}
+                >
+                  <ChevronRight size={15} />
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+        <div className="reader-workspace">
+          <article className="question-article">
+            <header className="question-card-heading">
+              <div className="question-breadcrumb reader-breadcrumb">
+                <span>{question.folderPath || question.deckTitle}</span>
+              </div>
+              <h1>{question.title}</h1>
+              {question.tags.length > 0 && (
+                <div className="question-card-foot">
+                  <div className="question-tags">
+                    {question.tags.map((tag) => (
+                      <span key={tag} title={`#${tag}`}>
+                        <span className="tag-hash" aria-hidden="true">
+                          #
+                        </span>
+                        <span className="tag-text">{tag}</span>
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </header>
+            <div className="reader-tab-panel">
+              {detailError ? (
+                <div className="reader-detail-state" role="alert">
+                  <p>暂时无法读取正文内容</p>
+                  {onRetry && (
+                    <Button variant="outline" size="sm" onClick={onRetry}>
+                      重试
+                    </Button>
+                  )}
+                </div>
+              ) : (
+                <div
+                  className="reader-detail-loading"
+                  role="status"
+                  aria-label="正在读取正文"
+                >
+                  <span className="reader-skeleton-line" />
+                  <span className="reader-skeleton-line is-medium" />
+                  <span className="reader-skeleton-line is-short" />
+                </div>
+              )}
+            </div>
+          </article>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function LoadedQuestionReader(
+  props: ComponentProps<typeof import("./question-reader").QuestionReader>,
+) {
+  const [, setReady] = useState(() => loadedQuestionReaderModule !== null);
+  const [chunkError, setChunkError] = useState(false);
+  const mod = loadedQuestionReaderModule;
+  useEffect(() => {
+    if (mod || chunkError) return;
+    let active = true;
+    void preloadQuestionReader()
+      .then(() => {
+        if (active) setReady(true);
+      })
+      .catch(() => {
+        if (active) setChunkError(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, [mod, chunkError]);
+
+  if (mod) {
+    const Reader = mod.QuestionReader;
+    return <Reader {...props} />;
+  }
+  if (props.review) {
+    return chunkError ? (
+      <div className="empty-state" role="status">
+        <h3>暂时无法打开阅读器</h3>
+        <Button variant="outline" onClick={() => setChunkError(false)}>
+          重试
+        </Button>
+      </div>
+    ) : (
       <div className="view-loading">
         <Loader2 className="spin" size={20} />
       </div>
-    ),
-  },
-);
-const ReviewComplete = dynamic(() =>
-  import("./question-reader").then((m) => m.ReviewComplete),
-);
+    );
+  }
+  return (
+    <QuestionReaderShell
+      question={props.question}
+      onBack={props.onBack}
+      backLabel={props.backLabel}
+      prevNext={props.prevNext}
+      detailError={Boolean(props.detailError || chunkError)}
+      onRetry={() => {
+        if (chunkError) setChunkError(false);
+        props.onRetryDetail?.();
+      }}
+    />
+  );
+}
+
+function LoadedReviewComplete(
+  props: ComponentProps<typeof import("./question-reader").ReviewComplete>,
+) {
+  const [, setReady] = useState(() => loadedQuestionReaderModule !== null);
+  const mod = loadedQuestionReaderModule;
+  useEffect(() => {
+    if (mod) return;
+    let active = true;
+    void preloadQuestionReader()
+      .then(() => {
+        if (active) setReady(true);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [mod]);
+
+  if (!mod) {
+    return (
+      <div className="view-loading">
+        <Loader2 className="spin" size={20} />
+      </div>
+    );
+  }
+  const Complete = mod.ReviewComplete;
+  return <Complete {...props} />;
+}
 const HistoryView = dynamic(() =>
   import("./history").then((m) => m.HistoryView),
 );
@@ -649,6 +854,10 @@ function WorkspaceApp({ sessionId, preload }: {
   }, [data, subGroupId]);
   useEffect(() => {
     if (!data) return;
+    if (view === "question" || view === "review") {
+      void preloadQuestionReader().catch(() => {});
+      return;
+    }
     const connection = (
       navigator as Navigator & {
         connection?: { saveData?: boolean; effectiveType?: string };
@@ -661,7 +870,7 @@ function WorkspaceApp({ sessionId, preload }: {
       return;
     // 首页可用后再空闲预热阅读器，让手机第一次点题目时不必等待整块脚本。
     const warm = () => {
-      void import("./question-reader").catch(() => {});
+      void preloadQuestionReader().catch(() => {});
     };
     if (typeof window.requestIdleCallback === "function") {
       const id = window.requestIdleCallback(warm, { timeout: 500 });
@@ -669,7 +878,7 @@ function WorkspaceApp({ sessionId, preload }: {
     }
     const id = window.setTimeout(warm, 150);
     return () => window.clearTimeout(id);
-  }, [data?.user.id]);
+  }, [data?.user.id, view === "question" || view === "review"]);
   useEffect(() => {
     try {
       const saved = localStorage.getItem("shiyi.aiDockWidth");
@@ -1069,6 +1278,8 @@ function WorkspaceApp({ sessionId, preload }: {
     historyMode: "push" | "replace" = "push",
     scope?: LibraryReadingScope,
   ) {
+    void preloadQuestionReader().catch(() => {});
+    void loadQuestion(question.id);
     if (historyMode === "push") setReadingScope(scope ?? null);
     if (view !== "question") {
       origin.current = {
@@ -1191,6 +1402,10 @@ function WorkspaceApp({ sessionId, preload }: {
     mode: ReviewSession["mode"],
     label = "",
   ) {
+    void preloadQuestionReader().catch(() => {});
+    if (questions[0]) {
+      void loadQuestion(questions[0].id);
+    }
     const nextSession: ReviewSession = {
       id: createUuid(),
       originSearch: currentSession?.originSearch ?? window.location.search,
@@ -1391,13 +1606,16 @@ function WorkspaceApp({ sessionId, preload }: {
   }, [view, readingScope, questionId, sessionId, loadedReadingPosition]);
   const [failedDetail, setFailedDetail] = useState<string>();
   const [detailRetry, setDetailRetry] = useState(0);
+  const handledDetailRetryRef = useRef(0);
   const requiredDetail = view === "question" ? currentQuestion : view === "review" ? latestReview : undefined;
   const requestedDetail = requiredDetail?.detailLoaded === false || requiredDetail?.detailStale ? requiredDetail.id : undefined;
   useEffect(() => {
+    const forceRetry = detailRetry !== handledDetailRetryRef.current;
+    handledDetailRetryRef.current = detailRetry;
     if (!requestedDetail) return;
     let active = true;
     setFailedDetail(undefined);
-    void loadQuestion(requestedDetail).then((loaded) => {
+    void loadQuestion(requestedDetail, forceRetry).then((loaded) => {
       if (active && !loaded) setFailedDetail(requestedDetail);
     });
     return () => {
@@ -2224,11 +2442,14 @@ function WorkspaceApp({ sessionId, preload }: {
               />
             </div>
           )}
-          {view === "question" && currentQuestion && currentQuestion.detailLoaded !== false && (
-            <QuestionReader
+          {view === "question" && currentQuestion && (
+            <LoadedQuestionReader
               key={currentQuestion.id}
               question={currentQuestion}
               data={data}
+              detailLoading={currentQuestion.detailLoaded === false}
+              detailError={failedDetail === currentQuestion.id}
+              onRetryDetail={() => setDetailRetry((attempt) => attempt + 1)}
               onBack={returnToQuestionOrigin}
               backLabel={
                 origin.current.view === "concepts"
@@ -2310,7 +2531,7 @@ function WorkspaceApp({ sessionId, preload }: {
               </Button>
             </div>
           )}
-          {requestedDetail && requiredDetail?.detailLoaded === false && (
+          {view === "review" && requestedDetail && requiredDetail?.detailLoaded === false && (
             <div className="empty-state" role="status">
               {failedDetail === requestedDetail ? (
                 <>
@@ -2337,7 +2558,7 @@ function WorkspaceApp({ sessionId, preload }: {
           {!awaitingViewport && view === "review" &&
             currentSession &&
             (currentReview ? (
-              <QuestionReader
+              <LoadedQuestionReader
                 key={`review:${currentSession.id}:${currentSession.index}`}
                 question={currentReview}
                 data={data}
@@ -2368,7 +2589,7 @@ function WorkspaceApp({ sessionId, preload }: {
                 onOpenConcept={openConcept}
               />
             ) : currentSession.index >= currentSession.queue.length ? (
-              <ReviewComplete
+              <LoadedReviewComplete
                 count={currentSession.results.length}
                 ratings={currentSession.results.map(({ rating }) => rating)}
                 cram={currentSession.mode === "cram"}

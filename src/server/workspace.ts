@@ -521,12 +521,80 @@ export async function readQuestionDetail(
   id: string,
   db: Pick<Database, "select">,
 ) {
-  const question = await accessibleQuestion(userId, id, db);
-  const [state] = await db
-    .select(studyStateFields(false))
-    .from(studyCards)
-    .where(and(eq(studyCards.userId, userId), eq(studyCards.questionId, id)));
-  return { ...question, ...questionStudyState(state, false) };
+  const [row] = await db
+    .select({
+      question: {
+        ...ownedQuestionFields(false),
+        ownerId: questions.ownerId,
+        deletedAt: questions.deletedAt,
+        purgedAt: questions.purgedAt,
+        answer: sql<string>`case when ${questions.ownerId} = ${userId}
+          and ${questions.deletedAt} is null and ${questions.purgedAt} is null
+          then ${questionMarkdownFields.answer} else to_json(''::text) end`,
+      },
+      state: studyStateFields(false),
+    })
+    .from(questions)
+    .leftJoin(
+      studyCards,
+      and(
+        eq(studyCards.userId, userId),
+        eq(studyCards.questionId, questions.id),
+      ),
+    )
+    .where(eq(questions.id, id));
+  if (!row) throw new AppError(404, "题目不存在或无权访问。");
+  if (row.question.ownerId === userId) {
+    if (row.question.deletedAt || row.question.purgedAt) {
+      throw new AppError(404, "题目已删除或不可访问。");
+    }
+    const state = row.state?.questionId ? row.state : undefined;
+    return {
+      ...publishedQuestion(row.question),
+      isOwner: true,
+      ...questionStudyState(state, false),
+    };
+  }
+  const [snapshot] = await db
+    .select({
+      releaseVersion: releases.version,
+      question: sql<PublishedQuestion | null>`jsonb_path_query_first(${releases.questions}, '$[*] ? (@.id == $qid)', jsonb_build_object('qid', ${id}::text))`,
+      state: studyStateFields(false),
+    })
+    .from(subscriptions)
+    .innerJoin(decks, eq(subscriptions.deckId, decks.id))
+    .innerJoin(
+      releases,
+      and(
+        eq(releases.deckId, decks.id),
+        eq(releases.version, subscriptions.seenVersion),
+      ),
+    )
+    .leftJoin(
+      studyCards,
+      and(
+        eq(studyCards.userId, userId),
+        eq(studyCards.questionId, id),
+      ),
+    )
+    .where(
+      and(
+        eq(subscriptions.userId, userId),
+        sql`${releases.questionSummaries} @> ${JSON.stringify([{ id }])}::jsonb`,
+      ),
+    )
+    .orderBy(releases.deckId)
+    .limit(1);
+  if (!snapshot?.question) {
+    throw new AppError(404, "这道题尚未发布或无权访问。");
+  }
+  const state = snapshot.state?.questionId ? snapshot.state : undefined;
+  return {
+    ...snapshot.question,
+    isOwner: false,
+    releaseVersion: snapshot.releaseVersion,
+    ...questionStudyState(state, false),
+  };
 }
 
 async function readBatch<const T extends readonly unknown[]>(
