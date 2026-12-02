@@ -119,6 +119,7 @@ export type LibraryProps = {
   listingCache: LibraryPageCache;
   listingRevision: number;
   onListingRows: (rows: QuestionView[]) => void;
+  onListingRevalidated?: (success: boolean) => void;
   mobile: boolean;
   onSelectFolder: (folderId: string | null, subGroupId?: string | null) => void;
   onSelectSubGroup: (subGroupId: string | null) => void;
@@ -174,6 +175,7 @@ export function Library({
   listingCache,
   listingRevision,
   onListingRows,
+  onListingRevalidated,
   mobile,
   onSelectFolder,
   onSelectSubGroup,
@@ -232,7 +234,15 @@ export function Library({
     quickView !== "duplicates" && quickView !== "trash"
       ? { folderId, groupId: subGroupId, quick: quickView, recentIds: quickView === "recent" ? recentIds : undefined, search: deferredSearch, tag: activeTag, global: searchGlobal, sort: sortBy }
       : null;
-  const listing = useLibraryPages(data.user.id, listingQuery, listingActive && !loading, listingRevision, listingCache, onListingRows);
+  const listing = useLibraryPages(
+    data.user.id,
+    listingQuery,
+    listingActive && !loading,
+    listingRevision,
+    listingCache,
+    onListingRows,
+    onListingRevalidated,
+  );
   const page = listing.page;
   const awaitingIndex = Boolean(
     listingQuery && !page && !listing.error,

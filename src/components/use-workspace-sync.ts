@@ -264,6 +264,8 @@ function buildCreatedQuestionView(
   const nowIso = new Date().toISOString();
   return {
     id: raw.id,
+    detailLoaded: true,
+    hasAnswer: Boolean(raw.answer.trim()),
     deckId,
     groupId: null,
     position: typeof raw.position === "number" ? raw.position : 0,
@@ -781,6 +783,9 @@ export function applyLocalWorkspacePatch(
       );
       if (created) {
         const nextQuestions = upsertById(prev.questions, created);
+        if (prev.preview && action === "create") {
+          return { ...prev, questions: nextQuestions };
+        }
         const { decks, total, due, newCount } = recomputeDeckCounts(
           prev.decks,
           nextQuestions,
@@ -1261,6 +1266,7 @@ export function detailCoversWorkspaceState(
 function keepLoadedDetail(
   previous: QuestionView | undefined,
   next: QuestionView,
+  justCreated = false,
 ): QuestionView {
   if (
     !previous ||
@@ -1268,10 +1274,12 @@ function keepLoadedDetail(
     next.detailLoaded !== false
   )
     return next;
+  // The creation response supplies the body and revision without a duplicate key.
   const stale =
     previous.detailStale ||
     previous.revision !== next.revision ||
-    previous.duplicateKey !== next.duplicateKey ||
+    (previous.duplicateKey !== next.duplicateKey &&
+      !(justCreated && previous.duplicateKey === undefined)) ||
     previous.releaseVersion !== next.releaseVersion ||
     previous.noteVersion !== next.noteVersion ||
     previous.annotationsVersion !== next.annotationsVersion;
@@ -1294,17 +1302,31 @@ function keepLoadedDetail(
 export function applyWorkspaceChanges(
   current: Workspace,
   response: WorkspaceSyncResponse,
+  createdQuestionId?: string,
 ): Workspace {
   if ("workspace" in response) {
     const byId = new Map(
       current.questions.map((question) => [question.id, question]),
     );
-    return {
-      ...response.workspace,
-      questions: response.workspace.questions.map((question) =>
-        keepLoadedDetail(byId.get(question.id), question),
+    const questions = response.workspace.questions.map((question) =>
+      keepLoadedDetail(
+        byId.get(question.id),
+        question,
+        question.id === createdQuestionId,
       ),
-    };
+    );
+    const preview = response.workspace.preview;
+    const created = createdQuestionId ? byId.get(createdQuestionId) : undefined;
+    // A projected workspace can omit the newly saved question while its reader is open.
+    if (
+      created &&
+      preview &&
+      !(preview.kind === "question" && preview.questionId === created.id) &&
+      !questions.some((question) => question.id === created.id)
+    ) {
+      questions.push(created);
+    }
+    return { ...response.workspace, questions };
   }
 
   const updates = new Map(
@@ -1328,7 +1350,9 @@ export function applyWorkspaceChanges(
     if (removed.has(previous.id)) continue;
     const update = updates.get(previous.id);
     const card = cards.get(previous.id);
-    let next = update ? keepLoadedDetail(previous, update) : previous;
+    let next = update
+      ? keepLoadedDetail(previous, update, previous.id === createdQuestionId)
+      : previous;
     updates.delete(previous.id);
     const target = next.detailTarget ?? next;
     if (
@@ -1407,6 +1431,8 @@ export function applyWorkspaceChanges(
   };
 }
 
+type CreatedQuestionSync = { id: string; onError: () => void };
+
 export function useWorkspaceSync(
   sessionId: string,
   preload?: () => Promise<WorkspaceBootstrap | null>,
@@ -1420,7 +1446,10 @@ export function useWorkspaceSync(
   const [error, setError] = useState("");
   const [syncError, setSyncError] = useState(false);
   const [pending, setPending] = useState(0);
-  const [libraryRevision, setLibraryRevision] = useState(0);
+  const [libraryUpdate, setLibraryUpdate] = useState<{
+    revision: number;
+    onRevalidated?: (success: boolean) => void;
+  }>({ revision: 0 });
   const pendingCount = useRef(0);
   const lifetime = useRef<AbortController | null>(null);
   const refreshAbort = useRef<AbortController | null>(null);
@@ -1456,11 +1485,12 @@ export function useWorkspaceSync(
   }, []);
 
   const refresh = useCallback(
-    async (silent = false, complete = false) => {
+    async (silent = false, complete = false, creation?: CreatedQuestionSync) => {
       const lifeSignal = lifetime.current?.signal;
       if (!lifeSignal || lifeSignal.aborted) return null;
       if (
         !complete &&
+        !creation &&
         indexRequest.current &&
         !refreshAbort.current?.signal.aborted
       )
@@ -1472,10 +1502,11 @@ export function useWorkspaceSync(
       const signal = AbortSignal.any([lifeSignal, controller.signal]);
       try {
         const current = dataRef.current;
+        const createOrigin = creation ? current?.preview : undefined;
         const destination =
           complete || (current && !current.preview)
             ? null
-            : browserWorkspaceViewport();
+            : createOrigin ?? browserWorkspaceViewport();
         // Library switches only replace the folder list. Keep the account shell
         // and its change cursor on library or today (never question, which filters
         // out changes on other questions).
@@ -1504,7 +1535,11 @@ export function useWorkspaceSync(
               },
             );
           } catch (error) {
-            if (!(error instanceof RequestError) || error.status !== 404)
+            if (
+              creation ||
+              !(error instanceof RequestError) ||
+              error.status !== 404
+            )
               throw error;
           }
         } else if (!current && firstLoad.current && preload) {
@@ -1530,7 +1565,7 @@ export function useWorkspaceSync(
         }
         const latest = dataRef.current;
         const next = latest
-          ? applyWorkspaceChanges(latest, response)
+          ? applyWorkspaceChanges(latest, response, creation?.id)
           : "workspace" in response
             ? response.workspace
             : null;
@@ -1542,10 +1577,11 @@ export function useWorkspaceSync(
           setData(next);
         }
         if (
+          !creation &&
           latest &&
           (next !== latest || ("cards" in response && !!response.cards?.length))
         )
-          setLibraryRevision((n) => n + 1);
+          setLibraryUpdate(({ revision }) => ({ revision: revision + 1 }));
         setError("");
         setSyncError(false);
         return next;
@@ -1557,6 +1593,8 @@ export function useWorkspaceSync(
         ) {
           setData(null);
           window.location.reload();
+        } else if (creation) {
+          creation.onError();
         } else if (silent) {
           setSyncError(true);
         } else {
@@ -1571,6 +1609,27 @@ export function useWorkspaceSync(
     },
     [sessionId, preload, setData],
   );
+
+  const syncCreatedQuestion = useCallback((id: string) => {
+    const signal = lifetime.current?.signal;
+    if (!signal || signal.aborted) return;
+    let warned = false;
+    const warn = () => {
+      if (warned || signal.aborted) return;
+      warned = true;
+      toast.warning("已保存，列表未更新");
+    };
+    let listingSettled = false;
+    setLibraryUpdate(({ revision }) => ({
+      revision: revision + 1,
+      onRevalidated: (success) => {
+        if (listingSettled) return;
+        listingSettled = true;
+        if (!success) warn();
+      },
+    }));
+    void refresh(true, false, { id, onError: warn });
+  }, [refresh]);
 
   const loadWorkspaceIndex = useCallback(() => {
     const current = dataRef.current;
@@ -1744,6 +1803,9 @@ export function useWorkspaceSync(
     async (url, payload, options) => {
       const signal = lifetime.current?.signal;
       if (!signal || signal.aborted) return null;
+      const action = (payload as { action?: string } | null)?.action;
+      const createsQuestion = url === "/api/questions" && action === "create";
+      let savedQuestion = false;
       pendingCount.current += 1;
       setPending((n) => n + 1);
       mutationEpoch.current += 1;
@@ -1756,11 +1818,24 @@ export function useWorkspaceSync(
         });
         if (signal.aborted) return null;
         mutationEpoch.current += 1;
-        setLibraryRevision((n) => n + 1);
         refreshAbort.current?.abort();
-        reconcile.current = true;
         const previous = dataRef.current;
-        const action = (payload as { action?: string } | null)?.action;
+        if (createsQuestion) {
+          const patched = applyLocalWorkspacePatch(
+            previous,
+            url,
+            payload,
+            result,
+          );
+          if (!patched || typeof result.id !== "string") {
+            throw new Error("服务器未返回新建资料，请检查资料库。");
+          }
+          setData(patched);
+          savedQuestion = true;
+          return result;
+        }
+        setLibraryUpdate(({ revision }) => ({ revision: revision + 1 }));
+        reconcile.current = true;
         const patchVisibleRecord =
           url === "/api/questions" &&
           ["favorite", "note", "edit"].includes(action ?? "");
@@ -1798,7 +1873,11 @@ export function useWorkspaceSync(
         toast.error(
           error instanceof Error ? error.message : "操作失败，请重试。",
         );
-        if (error instanceof RequestError && error.status === 409) {
+        if (
+          !createsQuestion &&
+          error instanceof RequestError &&
+          error.status === 409
+        ) {
           const input = payload as
             { id?: string; questionId?: string } | undefined;
           const id = input?.id ?? input?.questionId;
@@ -1810,7 +1889,7 @@ export function useWorkspaceSync(
       } finally {
         pendingCount.current = Math.max(0, pendingCount.current - 1);
         setPending((n) => Math.max(0, n - 1));
-        if (!signal.aborted) reconcileWhenIdle();
+        if (!signal.aborted && !savedQuestion) reconcileWhenIdle();
       }
     },
     [loadQuestion, reconcileWhenIdle, refresh, sessionId, setData],
@@ -1872,6 +1951,8 @@ export function useWorkspaceSync(
     loadWorkspaceIndex,
     rememberLibraryQuestion,
     syncLibraryFavorites,
-    libraryRevision,
+    syncCreatedQuestion,
+    libraryRevision: libraryUpdate.revision,
+    onLibraryRevalidated: libraryUpdate.onRevalidated,
   };
 }

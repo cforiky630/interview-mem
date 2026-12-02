@@ -580,7 +580,9 @@ function WorkspaceApp({ sessionId, preload }: {
     loadWorkspaceIndex,
     rememberLibraryQuestion,
     syncLibraryFavorites,
+    syncCreatedQuestion,
     libraryRevision,
+    onLibraryRevalidated,
   } = useWorkspaceSync(sessionId, preload);
   const device = useDeviceProfile();
   const [view, setView] = useState<View>(initialRoute.current.view);
@@ -619,6 +621,7 @@ function WorkspaceApp({ sessionId, preload }: {
   const [questionId, setQuestionId] = useState<string | null>(
     initialRoute.current.questionId ?? null,
   );
+  const [openedCreatedQuestion, setOpenedCreatedQuestion] = useState(false);
   const [readingIds, setReadingIds] = useState<string[]>([]);
   const [libraryCache] = useState<LibraryPageCache>(() => new Map());
   const [readingScope, setReadingScope] = useState<LibraryReadingScope | null>(null);
@@ -977,6 +980,7 @@ function WorkspaceApp({ sessionId, preload }: {
     }
   }, [sessionId]);
   const restoreRoute = useCallback((next: RouteState) => {
+    setOpenedCreatedQuestion(false);
     setReviewRouteId(next.reviewSessionId);
     setCatalogAuthorId(next.view === "catalog" ? (next.authorId ?? null) : null);
     if (next.view === "library") {
@@ -1276,11 +1280,11 @@ function WorkspaceApp({ sessionId, preload }: {
     question: Pick<QuestionView, "id">,
     orderedIds?: string[],
     historyMode: "push" | "replace" = "push",
-    scope?: LibraryReadingScope,
+    options?: { scope?: LibraryReadingScope; newlyCreated?: boolean },
   ) {
     void preloadQuestionReader().catch(() => {});
     void loadQuestion(question.id);
-    if (historyMode === "push") setReadingScope(scope ?? null);
+    if (historyMode === "push") setReadingScope(options?.scope ?? null);
     if (view !== "question") {
       origin.current = {
         view,
@@ -1300,6 +1304,7 @@ function WorkspaceApp({ sessionId, preload }: {
       "question",
       () => {
         setQuestionId(question.id);
+        setOpenedCreatedQuestion(Boolean(options?.newlyCreated));
       },
       {
         replace: historyMode === "replace",
@@ -1324,7 +1329,7 @@ function WorkspaceApp({ sessionId, preload }: {
 
   function openLibraryQuestion(question: QuestionView, orderedIds?: string[], scope?: LibraryReadingScope) {
     if (scope) rememberLibraryQuestion(question);
-    openQuestion(question, orderedIds, "push", scope);
+    openQuestion(question, orderedIds, "push", { scope });
   }
 
   function jumpToReadingQuestion(question: ReadingOutlineItem) {
@@ -1580,11 +1585,24 @@ function WorkspaceApp({ sessionId, preload }: {
     if (awaitingViewport) void refresh(true);
   }, [awaitingViewport, viewportKey, refresh]);
   useEffect(() => {
-    if (view !== "question" || !currentQuestion || !data?.preview || readingScope) return;
+    if (
+      view !== "question" ||
+      !currentQuestion ||
+      !data?.preview ||
+      readingScope ||
+      openedCreatedQuestion
+    ) return;
     // A direct link paints the selected question before expanding its reading navigation.
     const timer = window.setTimeout(() => void loadWorkspaceIndex(), 0);
     return () => window.clearTimeout(timer);
-  }, [view, currentQuestion?.id, data?.preview?.kind, loadWorkspaceIndex, readingScope]);
+  }, [
+    view,
+    currentQuestion?.id,
+    data?.preview?.kind,
+    loadWorkspaceIndex,
+    readingScope,
+    openedCreatedQuestion,
+  ]);
   useEffect(() => {
     if (view !== "question") setReadingScope(null);
   }, [view]);
@@ -2341,10 +2359,11 @@ function WorkspaceApp({ sessionId, preload }: {
                   data={data}
                   loading={loadingLibrary}
                   loadWorkspaceIndex={loadWorkspaceIndex}
-                  listingActive={view !== "question"}
+                  listingActive={view !== "question" || openedCreatedQuestion}
                   listingCache={libraryCache}
                   listingRevision={libraryRevision}
                   onListingRows={syncLibraryFavorites}
+                  onListingRevalidated={onLibraryRevalidated}
                   mobile={device.isMobileShell}
                   folderId={
                     libraryView === "library" && !effectiveQuickView
@@ -2785,7 +2804,10 @@ function WorkspaceApp({ sessionId, preload }: {
             setCreateQuestionOpen(false);
             setCreateQuestionFolderId(null);
           }}
-          onCreated={(id) => openQuestion({ id }, [])}
+          onCreated={(id) => {
+            openQuestion({ id }, [], "push", { newlyCreated: true });
+            syncCreatedQuestion(id);
+          }}
         />
       )}
       {settingsMounted && (

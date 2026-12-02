@@ -67,6 +67,7 @@ export function useLibraryPages(
   revision: number,
   cache: LibraryPageCache,
   onRows: (rows: QuestionView[]) => void,
+  onRevalidated?: (success: boolean) => void,
 ) {
   const key = query ? libraryListParams(query).toString() : "";
   const searching = Boolean(query?.search);
@@ -80,8 +81,11 @@ export function useLibraryPages(
   const load = useCallback(
     async (append: boolean) => {
       if (!active || !key || request.current) return;
-      const saved = cache.get(key)?.page;
+      const cached = cache.get(key);
+      const saved = cached?.page;
       if (append && !saved?.next) return;
+      const revalidated =
+        !append && cached?.revision !== revision ? onRevalidated : undefined;
       const controller = new AbortController();
       request.current = controller;
       setStatus({ key, loading: true });
@@ -131,6 +135,7 @@ export function useLibraryPages(
         if (cache.size > maxCachedFolders)
           cache.delete(cache.keys().next().value!);
         setStatus({ key, loading: false });
+        revalidated?.(true);
       } catch (error) {
         if (controller.signal.aborted) return;
         if (
@@ -145,11 +150,12 @@ export function useLibraryPages(
           loading: false,
           error: error instanceof Error ? error.message : "暂时无法读取资料。",
         });
+        revalidated?.(false);
       } finally {
         if (request.current === controller) request.current = null;
       }
     },
-    [active, cache, key, onRows, revision, userId],
+    [active, cache, key, onRows, onRevalidated, revision, userId],
   );
 
   useEffect(() => {

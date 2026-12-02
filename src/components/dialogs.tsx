@@ -82,6 +82,7 @@ export function CreateQuestionDialog({
   const [tagsInput, setTagsInput] = useState("");
   const [answer, setAnswer] = useState("");
   const [busy, setBusy] = useState(false);
+  const saving = useRef(false);
 
   const ownedDecks = useMemo(
     () => data.decks.filter((d) => d.isOwner),
@@ -113,7 +114,8 @@ export function CreateQuestionDialog({
     tagTooLong;
 
   async function create() {
-    if (invalid || busy) return;
+    if (invalid || saving.current) return;
+    saving.current = true;
     setBusy(true);
     try {
       const result = await mutate("/api/questions", {
@@ -123,7 +125,7 @@ export function CreateQuestionDialog({
         answer,
         tags: parsedTags,
       });
-      if (result?.id) {
+      if (typeof result?.id === "string") {
         const duplicates = Array.isArray(result.duplicates)
           ? (result.duplicates as DuplicateHit[])
           : [];
@@ -138,9 +140,10 @@ export function CreateQuestionDialog({
         } else {
           toast.success("已保存到资料库。");
         }
-        onCreated(String(result.id));
+        onCreated(result.id);
       }
     } finally {
+      saving.current = false;
       setBusy(false);
     }
   }
@@ -149,7 +152,7 @@ export function CreateQuestionDialog({
     <Dialog
       open={open}
       onOpenChange={(v) => {
-        if (!v && !busy) onClose();
+        if (!v && !saving.current) onClose();
       }}
       title="新建资料"
       description="记录一道面试题或整篇笔记，答案可先留空稍后补充。"
