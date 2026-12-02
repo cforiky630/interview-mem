@@ -208,7 +208,7 @@ docker compose pull
 docker compose up -d --no-build --wait
 ```
 
-首次 GHCR 包默认为私有，可以在包设置中公开镜像，或让服务器使用 `read:packages` 的 classic PAT 登录。CI 自身通过 `GITHUB_TOKEN` 发布，不需要配置个人密钥。构建流程不自动更新服务器；更新或回退时修改 `.env` 中的 `SHIYI_IMAGE`，拉取并启动即可，数据库迁移的兼容性另行确认。
+GHCR 的 `ghcr.io/cforiky630/shiyi` 镜像已公开，服务器可以匿名拉取。CI 通过 `GITHUB_TOKEN` 发布。更新或回退时修改服务器 `.env` 中的 `SHIYI_IMAGE`，然后拉取镜像并启动。回退前确认数据库迁移的兼容性。
 
 提供 [Nginx 配置](deploy/nginx.conf) 与 [Cloudflare Tunnel Nginx 配置](deploy/nginx-tunnel.conf)，反向代理关闭 API 缓存和流式缓冲。密钥校验失败或数据库迁移失败时容器不会启动。请备份 PostgreSQL 数据与加密主密钥；目标服务器的 HTTPS、网络及本地数据迁移仍需部署时验收。需要在服务器构建源码时，使用 `docker compose -f compose.yaml -f compose.build.yaml up -d --build --wait`。
 

@@ -18,7 +18,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: image-${{ github.workflow }}-${{ github.ref }}
+  # 仅验证的手动运行可以与发布同时进行。
+  group: image-${{ github.workflow }}-${{ github.ref }}${{ github.event_name == 'workflow_dispatch' && inputs.publish == false && '-verify' || '' }}
   cancel-in-progress: true
 
 env:

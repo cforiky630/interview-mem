@@ -11,7 +11,7 @@
 3. 在运行中的镜像上检查 PostgreSQL 和 Redis 就绪状态，再验证注册、登录和已登录工作区。全部通过后发布同一个镜像。
 4. 发布 `ghcr.io/cforiky630/shiyi:sha-完整提交SHA` 和 `:main`。Actions 摘要提供完整 digest 引用，部署时可固定到这一内容版本。
 
-`main` 上手动运行时，`publish` 默认勾选。取消勾选后仍执行检查、构建和容器验证，GHCR 的登录和发布步骤会跳过。PR 和在其他分支上手动运行时，只执行类型检查和 Node 测试。
+在 `main` 上手动运行时，`publish` 默认勾选。取消勾选后只执行检查、构建和容器验证，可以与自动发布并行。PR 和其他分支上的手动运行只执行类型检查和 Node 测试。
 
 在命令行手动验证镜像可以运行下面的命令。
 
@@ -21,7 +21,7 @@ gh workflow run image.yml --repo cforiky630/shiyi --ref main -f publish=false
 
 代码变更推送到 `main` 后会自动发布。只修改文档时可手动运行。CI 使用工作流的 `GITHUB_TOKEN` 发布镜像。第三方 Actions 固定到完整提交 SHA。
 
-首次发布的 GHCR 包默认为私有。可在 [Package 设置](https://github.com/users/cforiky630/packages/container/package/shiyi) 中将镜像设为公开，服务器即可免登录拉取；保留私有时，服务器需要用至少有 `read:packages` 权限的 classic PAT 登录 `ghcr.io`，输入使用 `docker login ghcr.io -u cforiky630` 的密码提示。不要将 Token 写进项目或命令参数。参见 [GHCR 官方认证说明](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry)。
+镜像包已公开。服务器可以用 `docker compose pull app` 匿名拉取镜像。[shiyi 镜像包](https://github.com/cforiky630/shiyi/pkgs/container/shiyi)
 
 当前只构建常见 Intel / AMD 服务器使用的 `linux/amd64`；ARM64 服务器需要另加构建和验证。CI 发布镜像后不会自动登录你的服务器，服务器的更新由下面的命令完成。
 
