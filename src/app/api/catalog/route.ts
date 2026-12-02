@@ -54,6 +54,7 @@ type RawCatalogRow = {
     version: number;
     title: string;
     description: string;
+    label: string;
     summary: string;
     groups: typeof releases.$inferSelect.groups;
     questions: PublishedQuestionSummary[];
@@ -82,6 +83,7 @@ function toCatalogDeck(
     ownerId: row.deck.ownerId,
     ownerName: row.ownerName,
     publishedVersion: row.deck.publishedVersion,
+    releaseLabel: row.release.label ?? "",
     releaseSummary: row.release.summary ?? "",
     publishedAt: row.release.createdAt.toISOString(),
     count: active.length,

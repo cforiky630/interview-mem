@@ -52,6 +52,12 @@ import {
   recordRecentQuestionId,
 } from "@/lib/folders";
 import type { QuestionView, DeckView } from "@/lib/types";
+import {
+  positionInLoadedLibrary,
+  type LibraryReadingPosition,
+  type LibraryReadingScope,
+  type ReadingOutlineItem,
+} from "@/lib/library-pages";
 import { cn, createUuid } from "@/lib/utils";
 import { buildReviewQueue, isQuestionReviewable } from "@/lib/review-queue";
 import {
@@ -125,6 +131,7 @@ const ReviewHub = dynamic(
 );
 import { useAiAnswerDraft } from "./use-ai-answer-draft";
 import { useAppShortcuts } from "./use-app-shortcuts";
+import { fetchLibraryOutline, fetchLibraryPosition, type LibraryPageCache } from "./use-library-pages";
 import { usePageScroll } from "./use-page-scroll";
 import { browserWorkspaceViewport, loadWorkspaceBootstrap, useWorkspaceSync, type WorkspaceBootstrap } from "./use-workspace-sync";
 import { viewportQuery } from "@/lib/workspace-viewport";
@@ -366,7 +373,9 @@ function WorkspaceApp({ sessionId, preload }: {
     toggleFavorite,
     loadQuestion,
     loadWorkspaceIndex,
-    expandWorkspaceList,
+    rememberLibraryQuestion,
+    syncLibraryFavorites,
+    libraryRevision,
   } = useWorkspaceSync(sessionId, preload);
   const device = useDeviceProfile();
   const [view, setView] = useState<View>(initialRoute.current.view);
@@ -406,6 +415,16 @@ function WorkspaceApp({ sessionId, preload }: {
     initialRoute.current.questionId ?? null,
   );
   const [readingIds, setReadingIds] = useState<string[]>([]);
+  const [libraryCache] = useState<LibraryPageCache>(() => new Map());
+  const [readingScope, setReadingScope] = useState<LibraryReadingScope | null>(null);
+  const [readingPosition, setReadingPosition] = useState<LibraryReadingPosition>();
+  const loadedReadingPosition = useMemo(
+    () => positionInLoadedLibrary(readingScope, questionId),
+    [readingScope, questionId],
+  );
+  const [readingOutline, setReadingOutline] = useState<ReadingOutlineItem[]>();
+  const [outlinePending, setOutlinePending] = useState(false);
+  const outlineRequest = useRef<AbortController | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [drawerDragX, setDrawerDragX] = useState(0);
   const drawerTouch = useRef<{
@@ -576,11 +595,18 @@ function WorkspaceApp({ sessionId, preload }: {
   }, [sessionId, reviewSession]);
 
   const currentQuestion = questionId ? questionsById.get(questionId) : undefined;
-  const viewportKey = viewportQuery(browserWorkspaceViewport()).toString();
+  const destination = browserWorkspaceViewport();
+  const viewportKey = viewportQuery(destination).toString();
+  const destinationQuestionReady = destination?.kind === "question" && questionsById.has(destination.questionId);
   const awaitingViewport = Boolean(
     data?.preview &&
       viewportQuery(data.preview).toString() !== viewportKey &&
-      !(view === "question" && currentQuestion),
+      !(
+        destination?.kind === "library" &&
+        (data.preview.kind === "library" ||
+          (data.preview.kind === "today" && Boolean(data.libraryCounts)))
+      ) &&
+      !destinationQuestionReady,
   );
   const pageKey =
     view === "question"
@@ -1041,7 +1067,9 @@ function WorkspaceApp({ sessionId, preload }: {
     question: Pick<QuestionView, "id">,
     orderedIds?: string[],
     historyMode: "push" | "replace" = "push",
+    scope?: LibraryReadingScope,
   ) {
+    if (historyMode === "push") setReadingScope(scope ?? null);
     if (view !== "question") {
       origin.current = {
         view,
@@ -1081,6 +1109,48 @@ function WorkspaceApp({ sessionId, preload }: {
         },
       },
     );
+  }
+
+  function openLibraryQuestion(question: QuestionView, orderedIds?: string[], scope?: LibraryReadingScope) {
+    if (scope) rememberLibraryQuestion(question);
+    openQuestion(question, orderedIds, "push", scope);
+  }
+
+  function jumpToReadingQuestion(question: ReadingOutlineItem) {
+    if (!readingScope) {
+      openQuestion(question, undefined, "replace");
+      return;
+    }
+    const position = loadedReadingPosition ?? readingPosition;
+    const neighbor = [position?.previous, position?.next].find((item) => item?.id === question.id);
+    if (neighbor) {
+      rememberLibraryQuestion(neighbor);
+      openQuestion(neighbor, undefined, "replace");
+      return;
+    }
+    const currentUrl = window.location.search;
+    void fetchLibraryPosition(sessionId, readingScope, question.id).then((position) => {
+      if (window.location.search !== currentUrl) return;
+      rememberLibraryQuestion(position.question);
+      openQuestion(position.question, undefined, "replace");
+    }).catch(() => {
+      if (window.location.search === currentUrl) toast.error("无法打开题目，请重试。");
+    });
+  }
+
+  function loadReadingOutline() {
+    if (!readingScope || readingOutline || outlineRequest.current) return;
+    const controller = new AbortController();
+    outlineRequest.current = controller;
+    setOutlinePending(true);
+    void fetchLibraryOutline(sessionId, readingScope, controller.signal)
+      .then((result) => { if (!controller.signal.aborted) setReadingOutline(result.rows); })
+      .catch(() => { if (!controller.signal.aborted) toast.error("阅读目录暂时无法读取，请重试。"); })
+      .finally(() => {
+        if (outlineRequest.current !== controller) return;
+        outlineRequest.current = null;
+        setOutlinePending(false);
+      });
   }
   function returnToQuestionOrigin() {
     const route = origin.current;
@@ -1295,11 +1365,30 @@ function WorkspaceApp({ sessionId, preload }: {
     if (awaitingViewport) void refresh(true);
   }, [awaitingViewport, viewportKey, refresh]);
   useEffect(() => {
-    if (view !== "question" || !currentQuestion || !data?.preview) return;
+    if (view !== "question" || !currentQuestion || !data?.preview || readingScope) return;
     // A direct link paints the selected question before expanding its reading navigation.
     const timer = window.setTimeout(() => void loadWorkspaceIndex(), 0);
     return () => window.clearTimeout(timer);
-  }, [view, currentQuestion?.id, data?.preview?.kind, loadWorkspaceIndex]);
+  }, [view, currentQuestion?.id, data?.preview?.kind, loadWorkspaceIndex, readingScope]);
+  useEffect(() => {
+    if (view !== "question") setReadingScope(null);
+  }, [view]);
+  useEffect(() => {
+    setReadingOutline(undefined);
+    setOutlinePending(false);
+    return () => {
+      outlineRequest.current?.abort();
+      outlineRequest.current = null;
+    };
+  }, [readingScope]);
+  useEffect(() => {
+    if (view !== "question" || !readingScope || !questionId || loadedReadingPosition) return;
+    const controller = new AbortController();
+    void fetchLibraryPosition(sessionId, readingScope, questionId, controller.signal)
+      .then((position) => { if (!controller.signal.aborted) setReadingPosition(position); })
+      .catch(() => { if (!controller.signal.aborted) setReadingPosition(undefined); });
+    return () => controller.abort();
+  }, [view, readingScope, questionId, sessionId, loadedReadingPosition]);
   const [failedDetail, setFailedDetail] = useState<string>();
   const [detailRetry, setDetailRetry] = useState(0);
   const requiredDetail = view === "question" ? currentQuestion : view === "review" ? latestReview : undefined;
@@ -1444,6 +1533,11 @@ function WorkspaceApp({ sessionId, preload }: {
   const readingIndex = currentQuestion
     ? readingList.findIndex((q) => q.id === currentQuestion.id)
     : -1;
+  const scopedPosition = loadedReadingPosition ?? (
+    readingScope && readingPosition?.question.id === currentQuestion?.id
+      ? readingPosition
+      : undefined
+  );
   const folderIndex = buildFolderIndex(data.decks);
   const topLevelSidebarFolders = [
     ...(folderIndex.ownedChildren.get(null) ?? []),
@@ -2013,6 +2107,7 @@ function WorkspaceApp({ sessionId, preload }: {
               open={globalSearchOpen && view === "today"}
               inline={device.isMobileShell}
               data={data}
+              revision={libraryRevision}
               onOpenChange={setGlobalSearchOpen}
               onSelect={(result) => {
                 setGlobalSearchOpen(false);
@@ -2028,7 +2123,11 @@ function WorkspaceApp({ sessionId, preload }: {
                   data={data}
                   loading={loadingLibrary}
                   loadWorkspaceIndex={loadWorkspaceIndex}
-                  expandWorkspaceList={expandWorkspaceList}
+                  listingActive={view !== "question"}
+                  listingCache={libraryCache}
+                  listingRevision={libraryRevision}
+                  onListingRows={syncLibraryFavorites}
+                  mobile={device.isMobileShell}
                   folderId={
                     libraryView === "library" && !effectiveQuickView
                       ? (deckId ?? null)
@@ -2042,7 +2141,7 @@ function WorkspaceApp({ sessionId, preload }: {
                   onSelectFolder={(fid, gid) => openDeck(fid, gid)}
                   onSelectSubGroup={(gid) => openSubGroup(gid)}
                   onSelectQuickView={(q) => selectLibraryQuickView(q)}
-                  onOpenQuestion={openQuestion}
+                  onOpenQuestion={openLibraryQuestion}
                   onPractice={(question) => startReview(undefined, question)}
                   onReviewFolder={(fid, gid) => startReview(fid, undefined, gid)}
                   onCram={startCram}
@@ -2062,11 +2161,22 @@ function WorkspaceApp({ sessionId, preload }: {
                   }}
                   onImport={(fid) => openImport(fid)}
                   onDeleteQuestion={setQuestionToDelete}
-                  onFavorite={toggleFavorite}
+                  onFavorite={(q) => {
+                    rememberLibraryQuestion(q);
+                    void toggleFavorite(q);
+                  }}
                   onGenerateAnswer={answerDraft.open}
                   onApplyUpdate={async (id, targetVersion) => {
+                    const targetDeck = data.decks.find((d) => d.id === id);
+                    const toLabel = targetDeck?.pendingUpdate?.toLabel;
                     const res = await applyDeckUpdate(mutate, id, targetVersion);
-                    if (res) toast.success(`已更新到 v${targetVersion}。`);
+                    if (res) {
+                      toast.success(
+                        toLabel
+                          ? `已更新到「${toLabel}」。`
+                          : "已更新到最新内容。",
+                      );
+                    }
                   }}
                   onDismissUpdate={async (id, version) => {
                     await dismissDeckUpdate(mutate, id, version);
@@ -2136,7 +2246,16 @@ function WorkspaceApp({ sessionId, preload }: {
                             : "返回资料"
               }
               prevNext={
-                readingIndex !== -1 && readingList.length > 1
+                scopedPosition ? {
+                  index: scopedPosition.index,
+                  total: scopedPosition.total,
+                  hasPrev: !!scopedPosition.previous,
+                  hasNext: !!scopedPosition.next,
+                  prevTitle: scopedPosition.previous?.title,
+                  nextTitle: scopedPosition.next?.title,
+                  onPrev: () => { if (scopedPosition.previous) jumpToReadingQuestion(scopedPosition.previous); },
+                  onNext: () => { if (scopedPosition.next) jumpToReadingQuestion(scopedPosition.next); },
+                } : !readingScope && readingIndex !== -1 && readingList.length > 1
                   ? {
                       index: readingIndex,
                       total: readingList.length,
@@ -2174,10 +2293,10 @@ function WorkspaceApp({ sessionId, preload }: {
               onBeforeOpenAnnotations={() => {
                 if (aiMode === "docked") setAiMode("collapsed");
               }}
-              readingList={readingList}
-              onJumpQuestion={(target) =>
-                openQuestion(target, undefined, "replace")
-              }
+              readingList={readingScope ? readingOutline : readingList}
+              onLoadReadingOutline={readingScope ? loadReadingOutline : undefined}
+              readingOutlinePending={outlinePending}
+              onJumpQuestion={jumpToReadingQuestion}
               onOpenFolder={(fid) => openDeck(fid)}
               onOpenConcept={openConcept}
             />

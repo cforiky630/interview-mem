@@ -8,9 +8,11 @@ export function useWorkspaceMatches(
   search: string,
   mode: "library" | "ai",
   compact: boolean | undefined,
+  revision?: unknown,
 ) {
   const [matches, setMatches] = useState<{
     search: string;
+    revision: unknown;
     ids: Set<string>;
   }>();
   useEffect(() => {
@@ -24,7 +26,7 @@ export function useWorkspaceMatches(
       })
         .then((result) => {
           if (!controller.signal.aborted)
-            setMatches({ search, ids: new Set(result.ids) });
+            setMatches({ search, revision, ids: new Set(result.ids) });
         })
         .catch(() => {});
     }, 150);
@@ -32,9 +34,12 @@ export function useWorkspaceMatches(
       clearTimeout(timer);
       controller.abort();
     };
-  }, [compact, mode, search, userId]);
+  }, [compact, mode, revision, search, userId]);
   return useMemo(
-    () => (matches?.search === search ? matches.ids : undefined),
-    [matches, search],
+    () =>
+      matches?.search === search && matches.revision === revision
+        ? matches.ids
+        : undefined,
+    [matches, revision, search],
   );
 }

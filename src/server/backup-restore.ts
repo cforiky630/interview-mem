@@ -33,6 +33,7 @@ import {
   normalizeFolderTitleKey,
   resolveUniqueSiblingTitle,
 } from "@/lib/folders";
+import { normalizeReleaseLabel } from "@/lib/subscriptions";
 import type {
   ChatEdit,
   ChatMessageMeta,
@@ -316,6 +317,7 @@ const releaseBackupSchema = z
     version: z.number().int().min(1),
     title: z.string().max(120),
     description: z.string().max(2000).optional().default(""),
+    label: z.string().max(64).optional().default(""),
     summary: z.string().max(1000).optional().default(""),
     groups: z.array(releaseGroupBackupSchema).max(200).optional().default([]),
     questions: z
@@ -1784,6 +1786,7 @@ export async function restorePersonalBackup(
         version: rel.version,
         title: rel.title.slice(0, 120),
         description: (rel.description ?? "").slice(0, 2000),
+        label: normalizeReleaseLabel(rel.label),
         summary: (rel.summary ?? "").slice(0, 1000),
         groups: mappedGroups,
         questions: mappedQuestions,

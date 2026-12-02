@@ -308,6 +308,7 @@ export type BatchPublishItemInput = {
   deckId: string;
   expectedVersion: number;
   visibility?: "public" | "unlisted";
+  label?: string;
   summary?: string;
   skipUnchanged?: boolean;
 };
@@ -317,6 +318,7 @@ export async function batchPublishDecks(
   input: {
     items: BatchPublishItemInput[];
     defaultVisibility?: "public" | "unlisted";
+    defaultLabel?: string;
     defaultSummary?: string;
     skipUnchanged?: boolean;
   },
@@ -325,6 +327,7 @@ export async function batchPublishDecks(
     action: "batchPublish",
     items: input.items,
     defaultVisibility: input.defaultVisibility ?? "public",
+    defaultLabel: input.defaultLabel ?? "",
     defaultSummary: input.defaultSummary ?? "",
     skipUnchanged: input.skipUnchanged ?? false,
   });

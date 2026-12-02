@@ -7,6 +7,16 @@ import type {
 import { compareNaturalNames } from "./folders";
 
 export const MAX_BATCH_PUBLISH_DECKS = 50;
+export const MAX_RELEASE_LABEL_LENGTH = 32;
+
+export function normalizeReleaseLabel(raw: string | null | undefined): string {
+  if (!raw) return "";
+  return raw
+    .replace(/[\r\n\t\p{Cc}]+/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, MAX_RELEASE_LABEL_LENGTH);
+}
 
 export type ReleaseGroupSnapshot = {
   id: string;
@@ -35,6 +45,7 @@ export type ReleaseSnapshotLike = {
   version: number;
   title: string;
   description: string;
+  label?: string;
   summary?: string;
   groups?: readonly ReleaseGroupSnapshot[] | null;
   questions: readonly ReleaseQuestionSnapshot[];
@@ -260,6 +271,8 @@ export function diffReleaseVersions(
   return {
     fromVersion: pinned.version,
     toVersion: latest.version,
+    fromLabel: normalizeReleaseLabel(pinned.label),
+    toLabel: normalizeReleaseLabel(latest.label),
     added,
     updated,
     removed,
@@ -367,4 +380,55 @@ export function formatDiffSummary(diff: {
     if (diff.titleChanged || diff.metaChanged) parts.push("文件夹信息已更新");
   }
   return parts.join(" · ") || "内容已更新";
+}
+
+function localDayStartMs(ms: number): number {
+  const d = new Date(ms);
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+}
+
+export function formatReleaseDate(
+  iso: string | null | undefined,
+  now = Date.now(),
+): string {
+  if (!iso) return "";
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return "";
+  const dayDiff = Math.round(
+    (localDayStartMs(now) - localDayStartMs(ms)) / 86_400_000,
+  );
+  if (dayDiff <= 0) return "今天";
+  if (dayDiff === 1) return "昨天";
+  if (dayDiff < 30) return `${dayDiff} 天前`;
+  const d = new Date(ms);
+  const nowDate = new Date(now);
+  if (d.getFullYear() === nowDate.getFullYear()) {
+    return `${d.getMonth() + 1}月${d.getDate()}日`;
+  }
+  return `${d.getFullYear()}.${String(d.getMonth() + 1).padStart(2, "0")}.${String(d.getDate()).padStart(2, "0")}`;
+}
+
+export function formatReleaseUpdatedBadge(
+  iso: string | null | undefined,
+  now = Date.now(),
+): string {
+  const dateText = formatReleaseDate(iso, now);
+  if (!dateText) return "";
+  if (/^\d{4}\.\d{2}\.\d{2}$/.test(dateText)) return `${dateText} 更新`;
+  return `${dateText}更新`;
+}
+
+export function formatReleaseIdentity(
+  input: {
+    label?: string | null;
+    publishedAt?: string | null;
+    fallback?: string;
+  },
+  now = Date.now(),
+): string {
+  const label = normalizeReleaseLabel(input.label);
+  if (label) return label;
+  const updated = formatReleaseUpdatedBadge(input.publishedAt, now);
+  if (updated) return updated;
+  return input.fallback ?? "";
 }

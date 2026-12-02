@@ -17,6 +17,11 @@ import {
   computeUnpublishedDiff,
   diffReleaseVersions,
   formatDiffSummary,
+  formatReleaseDate,
+  formatReleaseIdentity,
+  formatReleaseUpdatedBadge,
+  MAX_RELEASE_LABEL_LENGTH,
+  normalizeReleaseLabel,
 } from "../src/lib/subscriptions";
 
 Object.assign(process.env, {
@@ -1003,6 +1008,274 @@ test("batch publish, dirty diff detection, unpublish, version-pinned opt-in upda
   );
   assert.equal(batchUnsubRes.status, 200);
   assert.equal((await batchUnsubRes.json()).removed, 2);
+});
+
+test("release label helpers normalize whitespace, format dates, and propagate milestone tags in diffs", () => {
+  assert.equal(normalizeReleaseLabel("  2026\t\n 春招版   v2  "), "2026 春招版 v2");
+  assert.equal(
+    normalizeReleaseLabel("a".repeat(MAX_RELEASE_LABEL_LENGTH + 10)).length,
+    MAX_RELEASE_LABEL_LENGTH,
+  );
+
+  const now = new Date("2026-12-02T14:00:00+08:00").getTime();
+  assert.equal(formatReleaseDate("2026-12-02T09:00:00+08:00", now), "今天");
+  assert.equal(formatReleaseDate("2026-12-01T23:00:00+08:00", now), "昨天");
+  assert.equal(formatReleaseDate("2026-11-20T12:00:00+08:00", now), "12 天前");
+  assert.equal(formatReleaseDate("2026-08-15T12:00:00+08:00", now), "8月15日");
+  assert.equal(formatReleaseDate("2025-05-03T12:00:00+08:00", now), "2025.05.03");
+  assert.equal(formatReleaseUpdatedBadge("2026-12-02T09:00:00+08:00", now), "今天更新");
+  assert.equal(formatReleaseUpdatedBadge("2025-05-03T12:00:00+08:00", now), "2025.05.03 更新");
+  assert.equal(
+    formatReleaseIdentity({
+      label: "2026 春招版",
+      publishedAt: "2026-12-02T09:00:00+08:00",
+    }, now),
+    "2026 春招版",
+  );
+  assert.equal(
+    formatReleaseIdentity({
+      label: "",
+      publishedAt: "2026-12-01T23:00:00+08:00",
+    }, now),
+    "昨天更新",
+  );
+
+  const diff = diffReleaseVersions(
+    {
+      version: 1,
+      title: "Redis",
+      description: "",
+      label: "第一版",
+      questions: [],
+    },
+    {
+      version: 2,
+      title: "Redis",
+      description: "",
+      label: "2026 春招版",
+      questions: [],
+      createdAt: "2026-12-02T09:00:00Z",
+    },
+  );
+  assert.equal(diff.fromLabel, "第一版");
+  assert.equal(diff.toLabel, "2026 春招版");
+});
+
+test("release milestone labels persist across publish, batchPublish, catalog, workspace, pendingUpdate, backup restore, and folder placement", async () => {
+  const author = alice;
+  const reader = bob;
+  const restoredAuthor = charlie;
+
+  const createDeck = async (acct: Account, title: string) => {
+    const res = await decksRoute.POST(
+      req(acct, "/api/decks", { action: "create", title, parentId: null }),
+    );
+    assert.equal(res.status, 200);
+    return (await res.json()).deck as { id: string; title: string };
+  };
+
+  const d1 = await createDeck(author, "并发编程精讲");
+  const d2 = await createDeck(author, "系统设计清单");
+  const d3 = await createDeck(author, "网络协议基础");
+
+  const addQuestion = async (deckId: string, title: string, answer: string) => {
+    const res = await questionsRoute.POST(
+      req(author, "/api/questions", { action: "create", deckId, title, answer }),
+    );
+    assert.equal(res.status, 200);
+    return String((await res.json()).id);
+  };
+
+  const q1 = await addQuestion(d1.id, "CAS 的 ABA 问题怎么解？", "版本号/StampedReference");
+  await addQuestion(d2.id, "如何设计短链服务？", "发号器 + Hash");
+  await addQuestion(d3.id, "TCP 为什么三次握手？", "同步双方初始序列号");
+
+  // Single publish without label
+  const pub1 = await decksRoute.POST(
+    req(author, "/api/decks", {
+      action: "publish",
+      deckId: d1.id,
+      expectedVersion: 0,
+      visibility: "public",
+      summary: "初版整理",
+    }),
+  );
+  assert.equal(pub1.status, 200);
+  const pub1Json = await pub1.json();
+  assert.equal(pub1Json.label ?? "", "");
+
+  // Reject over-long label (> 32 normalized chars)
+  const tooLong = await decksRoute.POST(
+    req(author, "/api/decks", {
+      action: "publish",
+      deckId: d1.id,
+      expectedVersion: 1,
+      visibility: "public",
+      label: "超".repeat(MAX_RELEASE_LABEL_LENGTH + 1),
+    }),
+  );
+  assert.equal(tooLong.status, 400);
+
+  // Batch publish d2 + d3 with defaultLabel, then skipUnchanged leaves version/label intact
+  const batchPub = await decksRoute.POST(
+    req(author, "/api/decks", {
+      action: "batchPublish",
+      items: [
+        { deckId: d2.id, expectedVersion: 0 },
+        { deckId: d3.id, expectedVersion: 0, label: "专项精修" },
+      ],
+      defaultVisibility: "public",
+      defaultLabel: "  2026\t系统篇  ",
+      skipUnchanged: false,
+    }),
+  );
+  assert.equal(batchPub.status, 200);
+  const batchPubJson = await batchPub.json();
+  assert.equal(batchPubJson.publishedCount, 2);
+
+  const batchSkip = await decksRoute.POST(
+    req(author, "/api/decks", {
+      action: "batchPublish",
+      items: [
+        { deckId: d2.id, expectedVersion: 1 },
+        { deckId: d3.id, expectedVersion: 1 },
+      ],
+      defaultVisibility: "public",
+      defaultLabel: "不应覆盖",
+      skipUnchanged: true,
+    }),
+  );
+  assert.equal(batchSkip.status, 200);
+  const batchSkipJson = await batchSkip.json();
+  assert.equal(batchSkipJson.skippedCount, 2);
+  assert.equal(
+    batchSkipJson.results.find((r: { deckId: string }) => r.deckId === d2.id).label,
+    "2026 系统篇",
+  );
+  assert.equal(
+    batchSkipJson.results.find((r: { deckId: string }) => r.deckId === d3.id).label,
+    "专项精修",
+  );
+
+  // Reader creates target folders and subscribes via subscribe, batchSubscribe, and authors subscribeAll
+  const folderSingle = await createDeck(reader, "单订收藏夹");
+  const folderBatch = await createDeck(reader, "批量收藏夹");
+
+  assert.equal(
+    (
+      await decksRoute.POST(
+        req(reader, "/api/decks", {
+          action: "subscribe",
+          deckId: d1.id,
+          folderId: folderSingle.id,
+        }),
+      )
+    ).status,
+    200,
+  );
+  assert.equal(
+    (
+      await decksRoute.POST(
+        req(reader, "/api/decks", {
+          action: "batchSubscribe",
+          deckIds: [d2.id],
+          folderId: folderBatch.id,
+        }),
+      )
+    ).status,
+    200,
+  );
+
+  const folderAll = await createDeck(reader, "作者全集");
+  const subAllRes = await authorsRoute.POST(
+    req(reader, "/api/authors", {
+      action: "subscribeAll",
+      authorId: author.id,
+      folderId: folderAll.id,
+    }),
+  );
+  assert.equal(subAllRes.status, 200);
+  assert.equal((await subAllRes.json()).subscribed, 1);
+
+  let readerWs = await state(reader);
+  assert.equal(readerWs.decks.find((d) => d.id === d1.id)?.parentId, folderSingle.id);
+  assert.equal(readerWs.decks.find((d) => d.id === d2.id)?.parentId, folderBatch.id);
+  assert.equal(readerWs.decks.find((d) => d.id === d3.id)?.parentId, folderAll.id);
+  assert.equal(readerWs.decks.find((d) => d.id === d2.id)?.releaseLabel, "2026 系统篇");
+  assert.equal(readerWs.decks.find((d) => d.id === d3.id)?.releaseLabel, "专项精修");
+
+  // Author publishes an update on d1 with normalized milestone label
+  assert.equal(
+    (
+      await questionsRoute.POST(
+        req(author, "/api/questions", {
+          action: "edit",
+          id: q1,
+          expectedRevision: 1,
+          title: "CAS 的 ABA 问题与解决方案？",
+          answer: "AtomicStampedReference / 版本号标记",
+          tags: ["并发"],
+          major: true,
+        }),
+      )
+    ).status,
+    200,
+  );
+  const pub2 = await decksRoute.POST(
+    req(author, "/api/decks", {
+      action: "publish",
+      deckId: d1.id,
+      expectedVersion: 1,
+      visibility: "public",
+      label: "  2026\t春招版  ",
+      summary: "新增版本号示例",
+    }),
+  );
+  assert.equal(pub2.status, 200);
+  assert.equal((await pub2.json()).label, "2026 春招版");
+
+  // Reader sees pendingUpdate.fromLabel / toLabel and catalog reflects latest label
+  readerWs = await state(reader);
+  const subD1 = readerWs.decks.find((d) => d.id === d1.id)!;
+  assert.equal(subD1.releaseLabel, "");
+  assert.ok(subD1.publishedAt);
+  assert.equal(subD1.pendingUpdate?.fromLabel, "");
+  assert.equal(subD1.pendingUpdate?.toLabel, "2026 春招版");
+
+  const catJson = (await (
+    await catalogRoute.GET(req(reader, "/api/catalog"))
+  ).json()) as CatalogDeck[];
+  const catD1 = catJson.find((d) => d.id === d1.id)!;
+  assert.equal(catD1.releaseLabel, "2026 春招版");
+
+  // Apply update promotes subscriber releaseLabel to "2026 春招版"
+  assert.equal(
+    (
+      await decksRoute.POST(
+        req(reader, "/api/decks", { action: "applyUpdate", deckId: d1.id }),
+      )
+    ).status,
+    200,
+  );
+  readerWs = await state(reader);
+  assert.equal(readerWs.decks.find((d) => d.id === d1.id)?.releaseLabel, "2026 春招版");
+
+  // Backup export & restore preserves deck_releases.label on the restored author
+  const backupPayload = await (await exportRoute.GET(req(author, "/api/export"))).json();
+  assert.ok(
+    backupPayload.releases.some(
+      (r: { deckId: string; version: number; label?: string }) =>
+        r.deckId === d1.id && r.version === 2 && r.label === "2026 春招版",
+    ),
+  );
+  const restoreRes = await restoreRoute.POST(
+    req(restoredAuthor, "/api/backup/restore", backupPayload),
+  );
+  assert.equal(restoreRes.status, 200);
+  const restoredWs = await state(restoredAuthor);
+  const restoredD1 = restoredWs.decks.find((d) => d.title === "并发编程精讲")!;
+  assert.equal(restoredD1.releaseLabel, "2026 春招版");
+  assert.ok(restoredD1.publishedAt);
 });
 
 after(async () => {

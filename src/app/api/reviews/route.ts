@@ -91,11 +91,20 @@ export const POST = route(async (request, user) => {
     .from(reviewEvents)
     .where(eq(reviewEvents.id, data.eventId));
   if (completed) return NextResponse.json(await replay(completed));
-  const question = await accessibleQuestion(user.id, data.questionId);
-  if (question.archived) throw new AppError(400, "题目已归档，不能继续复习。");
-  if (question.revision !== data.questionRevision)
-    throw new AppError(409, "题目内容已有更新，请刷新后重新回忆。", "CONFLICT");
   const result = await db.transaction(async (tx) => {
+    let question: Awaited<ReturnType<typeof accessibleQuestion>>;
+    try {
+      question = await accessibleQuestion(user.id, data.questionId, tx, { lockOwned: true });
+      if (question.archived) throw new AppError(400, "题目已归档，不能继续复习。");
+      if (question.revision !== data.questionRevision)
+        throw new AppError(409, "题目内容已有更新，请刷新后重新回忆。", "CONFLICT");
+    } catch (error) {
+      if (!(error instanceof AppError)) throw error;
+      // A retry can arrive before the earlier review commits, then wait for a question edit.
+      const [existing] = await tx.select().from(reviewEvents).where(eq(reviewEvents.id, data.eventId));
+      if (existing) return replay(existing, tx);
+      throw error;
+    }
     await tx
       .insert(studyCards)
       .values({ userId: user.id, questionId: data.questionId })

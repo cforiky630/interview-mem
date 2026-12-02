@@ -1,15 +1,10 @@
 "use client";
 
-import { useEffect, useId, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
-  Check,
-  Folder,
   FolderInput,
-  FolderPlus,
-  Home,
   Loader2,
-  Search,
 } from "lucide-react";
 import { toast } from "sonner";
 import type {
@@ -20,7 +15,6 @@ import type {
 import {
   RequestError,
   batchMoveQuestionsToFolder,
-  createFolder,
   moveFolder,
   moveQuestionToFolder,
   placeSubscriptionInFolder,
@@ -31,9 +25,12 @@ import {
   MAX_FOLDER_DEPTH,
   ROOT_FOLDER_LABEL,
   buildFolderIndex,
-  validateFolderTitle,
 } from "@/lib/folders";
-import { isImeComposing } from "./folder-dialogs";
+import {
+  FolderPickerPanel,
+  buildDeckFolderPickerItems,
+  createOwnedFolderOption,
+} from "./folder-picker";
 import { Button } from "./ui/button";
 import { Dialog } from "./ui/dialog";
 
@@ -70,11 +67,9 @@ export function FolderMoveDialog({
 }) {
   const index = useMemo(() => buildFolderIndex(decks), [decks]);
   const [targetId, setTargetId] = useState<string | null>(null);
-  const [search, setSearch] = useState("");
-  const [creatingInline, setCreatingInline] = useState(false);
-  const [newFolderName, setNewFolderName] = useState("");
-  const newFolderErrorId = useId();
   const [busy, setBusy] = useState(false);
+  const [inlineBusy, setInlineBusy] = useState(false);
+  const cancelInlineRef = useRef<(() => boolean) | null>(null);
   const [folderConflicts, setFolderConflicts] = useState<
     FolderConflictItem[] | null
   >(null);
@@ -111,9 +106,6 @@ export function FolderMoveDialog({
   useEffect(() => {
     if (!selection) return;
     setTargetId(selection.initialTargetId ?? null);
-    setSearch("");
-    setCreatingInline(false);
-    setNewFolderName("");
     setFolderConflicts(
       selection.initialFolderConflicts?.length
         ? selection.initialFolderConflicts
@@ -150,33 +142,16 @@ export function FolderMoveDialog({
     return map;
   }, [remainingFolderIds, index]);
 
-  const titleCounts = useMemo(() => {
-    const map = new Map<string, number>();
-    for (const item of index.flatOwned) {
-      const key = item.folder.title.trim().toLowerCase();
-      map.set(key, (map.get(key) ?? 0) + 1);
-    }
-    return map;
-  }, [index]);
+  const pickerItems = useMemo(
+    () => buildDeckFolderPickerItems(decks, { disabledReasons }),
+    [decks, disabledReasons],
+  );
 
-  const filteredFolders = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    if (!q) return index.flatOwned;
-    return index.flatOwned.filter(
-      (item) =>
-        item.folder.title.toLowerCase().includes(q) ||
-        item.path.toLowerCase().includes(q),
-    );
-  }, [index, search]);
-
-  const inlineNameError = newFolderName.trim()
-    ? validateFolderTitle(newFolderName)
-    : null;
-  const canCreateInline =
-    !busy &&
-    !!newFolderName.trim() &&
-    !inlineNameError &&
-    (targetId === null || index.depthOf(targetId) < MAX_FOLDER_DEPTH);
+  const handleCreateFolder = useCallback(
+    (title: string, parentId: string | null) =>
+      createOwnedFolderOption(mutate, title, parentId),
+    [mutate],
+  );
 
   if (!selection) return null;
 
@@ -185,32 +160,11 @@ export function FolderMoveDialog({
     remainingQuestionIds.length +
     remainingSubIds.length;
   const targetPath = targetId ? index.pathOf(targetId) : ROOT_FOLDER_LABEL;
+  const anyBusy = busy || inlineBusy;
 
   function handleClose() {
     if (hasPartialProgress) onDone?.(targetId);
     onClose();
-  }
-
-  async function handleInlineCreate() {
-    if (!canCreateInline) return;
-    setBusy(true);
-    try {
-      const res = await createFolder(mutate, {
-        title: newFolderName.trim(),
-        parentId: targetId,
-      });
-      if (res) {
-        const createdId =
-          (res.deck as { id?: string } | undefined)?.id ??
-          (typeof res.id === "string" ? res.id : "");
-        if (createdId) setTargetId(createdId);
-        setNewFolderName("");
-        setCreatingInline(false);
-        toast.success("已新建文件夹并选中。");
-      }
-    } finally {
-      setBusy(false);
-    }
   }
 
   async function executeMove(
@@ -305,7 +259,17 @@ export function FolderMoveDialog({
     <Dialog
       open
       onOpenChange={(v) => {
-        if (!v && !busy) handleClose();
+        if (!v && !anyBusy) handleClose();
+      }}
+      onKeyDown={(e) => {
+        if (
+          e.key === "Escape" &&
+          !e.nativeEvent.isComposing &&
+          cancelInlineRef.current?.()
+        ) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
       }}
       title="移动到文件夹"
       description={
@@ -316,161 +280,22 @@ export function FolderMoveDialog({
       className="folder-move-dialog"
     >
       <div className="dialog-form">
-        <div className="folder-move-search">
-          <Search size={15} />
-          <input
-            type="search"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="搜索目标文件夹名称或路径…"
-            aria-label="搜索目标文件夹"
-            disabled={busy}
-            autoFocus
-          />
-        </div>
-
-        <div
-          className="folder-move-list"
-          role="listbox"
-          aria-label="选择目标位置"
-        >
-          {!search.trim() && (
-            <button
-              type="button"
-              role="option"
-              aria-selected={targetId === null}
-              className={`folder-move-item ${targetId === null ? "is-selected" : ""}`}
-              disabled={busy}
-              onClick={() => {
-                setTargetId(null);
-                setFolderConflicts(null);
-                setDupConflicts(null);
-              }}
-            >
-              <Home size={15} />
-              <span className="folder-move-title">{ROOT_FOLDER_LABEL}</span>
-              <span className="folder-move-hint">根目录</span>
-              {targetId === null && (
-                <Check size={15} className="folder-move-check" />
-              )}
-            </button>
-          )}
-          {filteredFolders.map((item) => {
-            const disabledReason = disabledReasons.get(item.folder.id);
-            const selected = targetId === item.folder.id;
-            const hasDuplicateName =
-              (titleCounts.get(item.folder.title.trim().toLowerCase()) ?? 0) >
-              1;
-            const showFullPath = Boolean(search.trim()) || hasDuplicateName;
-            return (
-              <button
-                key={item.folder.id}
-                type="button"
-                role="option"
-                aria-selected={selected}
-                disabled={busy || Boolean(disabledReason)}
-                className={`folder-move-item color-${item.folder.color} ${selected ? "is-selected" : ""} ${disabledReason ? "is-disabled" : ""}`}
-                style={{
-                  paddingLeft: search.trim()
-                    ? "12px"
-                    : `${12 + (item.depth - 1) * 16}px`,
-                }}
-                onClick={() => {
-                  setTargetId(item.folder.id);
-                  setFolderConflicts(null);
-                  setDupConflicts(null);
-                }}
-              >
-                <Folder size={15} className="folder-tree-icon" />
-                <span className="folder-move-text">
-                  <span className="folder-move-title">{item.folder.title}</span>
-                  {showFullPath && (
-                    <span className="folder-move-path">{item.path}</span>
-                  )}
-                </span>
-                {disabledReason ? (
-                  <span className="folder-move-hint">{disabledReason}</span>
-                ) : selected ? (
-                  <Check size={15} className="folder-move-check" />
-                ) : null}
-              </button>
-            );
-          })}
-          {filteredFolders.length === 0 && (
-            <p className="muted small" style={{ padding: "12px" }}>
-              没有匹配的文件夹。
-            </p>
-          )}
-        </div>
-
-        {!creatingInline ? (
-          <div className="folder-move-inline-trigger">
-            <button
-              type="button"
-              className="text-button"
-              disabled={
-                busy ||
-                (targetId !== null &&
-                  index.depthOf(targetId) >= MAX_FOLDER_DEPTH)
-              }
-              onClick={() => setCreatingInline(true)}
-            >
-              <FolderPlus size={14} /> 在「{targetPath}」下新建文件夹
-            </button>
-          </div>
-        ) : (
-          <div className="folder-move-inline-form">
-            <input
-              value={newFolderName}
-              onChange={(e) => setNewFolderName(e.target.value)}
-              onKeyDown={(e) => {
-                if (
-                  e.key === "Enter" &&
-                  !isImeComposing(e) &&
-                  canCreateInline
-                ) {
-                  e.preventDefault();
-                  void handleInlineCreate();
-                }
-              }}
-              placeholder="输入新文件夹名称"
-              aria-label="新文件夹名称"
-              aria-invalid={Boolean(inlineNameError)}
-              aria-describedby={inlineNameError ? newFolderErrorId : undefined}
-              maxLength={80}
-              disabled={busy}
-              autoFocus
-            />
-            <div className="folder-move-inline-actions">
-              <Button
-                type="button"
-                size="sm"
-                disabled={!canCreateInline}
-                onClick={() => void handleInlineCreate()}
-              >
-                新建
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                aria-label="取消新建文件夹"
-                disabled={busy}
-                onClick={() => {
-                  setCreatingInline(false);
-                  setNewFolderName("");
-                }}
-              >
-                取消
-              </Button>
-            </div>
-            {inlineNameError && (
-              <small id={newFolderErrorId} className="danger-text">
-                {inlineNameError}
-              </small>
-            )}
-          </div>
-        )}
+        <FolderPickerPanel
+          items={pickerItems}
+          value={targetId}
+          onChange={(id) => {
+            setTargetId(id);
+            setFolderConflicts(null);
+            setDupConflicts(null);
+          }}
+          rootLabel={ROOT_FOLDER_LABEL}
+          currentDepth={targetId ? index.depthOf(targetId) : 0}
+          disabled={busy}
+          autoFocusSearch
+          onCreateFolder={handleCreateFolder}
+          onBusyChange={setInlineBusy}
+          cancelInlineRef={cancelInlineRef}
+        />
 
         {folderConflicts && (
           <div className="conflict-box" role="alert">
@@ -566,13 +391,13 @@ export function FolderMoveDialog({
         <span className="muted small" style={{ marginRight: "auto" }}>
           目标：{targetPath}
         </span>
-        <Button variant="ghost" disabled={busy} onClick={handleClose}>
+        <Button variant="ghost" disabled={anyBusy} onClick={handleClose}>
           取消
         </Button>
         {!folderConflicts && !dupConflicts && (
           <Button
             disabled={
-              busy || Boolean(targetId && disabledReasons.has(targetId))
+              anyBusy || Boolean(targetId && disabledReasons.has(targetId))
             }
             onClick={() => void executeMove("abort", "check")}
           >

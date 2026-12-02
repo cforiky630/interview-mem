@@ -299,14 +299,19 @@ export const POST = route(async (request, user) => {
         ),
       );
     if (data.action === "favorite" || data.action === "note") {
-      const access = sql`select 1 from ${questions} as q
-      where q.id = ${data.id} and (
-        (q.owner_id = ${user.id} and q.deleted_at is null and q.purged_at is null)
-        or (q.owner_id <> ${user.id} and exists(
+      // The owned question is also the lock for the first write to a missing card.
+      const access = sql`select 1 where exists (
+        select 1 from ${questions} as q
+        where q.id = ${data.id} and q.owner_id = ${user.id}
+          and q.deleted_at is null and q.purged_at is null
+        for no key update of q
+      ) or exists (
+        select 1 from ${questions} as q
+        where q.id = ${data.id} and q.owner_id <> ${user.id} and exists(
           select 1 from ${subscriptions} as s
           join ${releases} as r on r.deck_id = s.deck_id and r.version = s.seen_version
           where s.user_id = ${user.id} and r.question_summaries @> ${JSON.stringify([{ id: data.id }])}::jsonb
-        ))
+        )
       )`;
       if (data.action === "favorite") {
         const saved = await db.execute<{ favorite: boolean }>(sql`
@@ -446,8 +451,8 @@ export const POST = route(async (request, user) => {
         throw error;
       }
     }
-    const question = await accessibleQuestion(user.id, data.id);
     if (data.action === "copy") {
+      const question = await accessibleQuestion(user.id, data.id);
       const title = data.title ?? question.title;
       const answer = data.answer ?? question.answer;
       return NextResponse.json(
@@ -474,6 +479,7 @@ export const POST = route(async (request, user) => {
         if (needsConceptLock) {
           await lockUserTree(tx, user.id);
         }
+        await accessibleQuestion(user.id, data.id, tx, { lockOwned: true });
         await tx
           .insert(studyCards)
           .values({ userId: user.id, questionId: data.id })

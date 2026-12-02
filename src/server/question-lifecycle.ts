@@ -28,6 +28,7 @@ import {
   findDuplicateHitsInTx,
   formatOwnedFolderPath,
   loadActiveOwnedFolders,
+  lockUserTree,
 } from "./folders";
 
 type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
@@ -469,6 +470,8 @@ export async function mergeDuplicateQuestions(
 
   const db = await getDb();
   return db.transaction(async (tx) => {
+    // Restore can create cards for existing questions under the same user lock.
+    await lockUserTree(tx, userId);
     const lockedQuestions = await tx
       .select()
       .from(questions)
@@ -491,7 +494,8 @@ export async function mergeDuplicateQuestions(
     const duplicates = dupIds.map((id) => byId.get(id)!);
     const now = new Date();
 
-    // Load personal study state for primary and duplicates.
+    // A question lock serializes first-time card writes. Card locks also cover
+    // updates that only touch existing cards, such as concept propagation.
     const cardRows = await tx
       .select()
       .from(studyCards)
@@ -500,7 +504,9 @@ export async function mergeDuplicateQuestions(
           eq(studyCards.userId, userId),
           inArray(studyCards.questionId, allIds),
         ),
-      );
+      )
+      .orderBy(asc(studyCards.questionId))
+      .for("no key update");
     const cardByQId = new Map(cardRows.map((c) => [c.questionId, c]));
     const primaryCard = cardByQId.get(primary.id);
 
@@ -536,7 +542,7 @@ export async function mergeDuplicateQuestions(
           notesMerged += 1;
         }
       }
-      if (nextNote.length > 50_000) nextNote = nextNote.slice(0, 50_000);
+      if (notesMerged > 0 && nextNote.length > 50_000) nextNote = nextNote.slice(0, 50_000);
     }
 
     const nextAnnotations: QuestionAnnotation[] = Array.isArray(
@@ -588,48 +594,35 @@ export async function mergeDuplicateQuestions(
       }
     }
 
-    const studyNeedsWrite =
-      notesMerged > 0 ||
-      annotationsChanged ||
-      fsrsChanged ||
-      nextFavorite !== Boolean(primaryCard?.favorite);
-    if (studyNeedsWrite) {
-      await tx
-        .insert(studyCards)
-        .values({
-          userId,
-          questionId: primary.id,
-          fsrs: bestFsrs,
-          version: fsrsChanged ? 1 : 0,
-          reviewedRevision: bestReviewedRevision,
-          favorite: nextFavorite,
-          note: nextNote,
-          noteVersion: notesMerged > 0 ? 1 : 0,
-          annotations: nextAnnotations,
-          annotationsVersion: annotationsChanged ? 1 : 0,
-          updatedAt: now,
-        })
-        .onConflictDoUpdate({
-          target: [studyCards.userId, studyCards.questionId],
-          set: {
-            fsrs: bestFsrs,
-            reviewedRevision: bestReviewedRevision,
-            favorite: nextFavorite,
-            note: nextNote,
-            annotations: nextAnnotations,
-            version: fsrsChanged
-              ? sql`${studyCards.version} + 1`
-              : studyCards.version,
-            noteVersion:
-              notesMerged > 0
-                ? sql`${studyCards.noteVersion} + 1`
-                : studyCards.noteVersion,
-            annotationsVersion: annotationsChanged
-              ? sql`${studyCards.annotationsVersion} + 1`
-              : studyCards.annotationsVersion,
-            updatedAt: now,
-          },
-        });
+    const cardChanges: Partial<typeof studyCards.$inferInsert> = {};
+    if (nextNote !== (primaryCard?.note ?? "")) {
+      cardChanges.note = nextNote;
+      cardChanges.noteVersion = (primaryCard?.noteVersion ?? 0) + 1;
+    }
+    if (annotationsChanged) {
+      cardChanges.annotations = nextAnnotations;
+      cardChanges.annotationsVersion = (primaryCard?.annotationsVersion ?? 0) + 1;
+    }
+    if (nextFavorite !== Boolean(primaryCard?.favorite)) {
+      cardChanges.favorite = nextFavorite;
+    }
+    if (fsrsChanged) {
+      cardChanges.fsrs = bestFsrs;
+      cardChanges.version = (primaryCard?.version ?? 0) + 1;
+      if (bestReviewedRevision !== (primaryCard?.reviewedRevision ?? 0)) {
+        cardChanges.reviewedRevision = bestReviewedRevision;
+      }
+    }
+    if (Object.keys(cardChanges).length) {
+      cardChanges.updatedAt = now;
+      if (primaryCard) {
+        await tx.update(studyCards).set(cardChanges).where(and(
+          eq(studyCards.userId, userId),
+          eq(studyCards.questionId, primary.id),
+        ));
+      } else {
+        await tx.insert(studyCards).values({ ...cardChanges, userId, questionId: primary.id });
+      }
     }
 
     // 3. Soft-delete duplicates to 30-day trash (reversible!).

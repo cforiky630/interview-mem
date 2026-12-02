@@ -40,10 +40,18 @@ export function searchTerms(query: string) {
 export function matchesQuestionSearch(
   question: SearchQuestion,
   terms: readonly string[],
-  scope: "library" | "ai",
+  scope: "library" | "ai" | "full",
 ) {
-  const answer = question.answer.slice(0, scope === "library" ? 1200 : 600);
-  const note = scope === "library" ? "\n" + question.note.slice(0, 400) : "";
+  const answer =
+    scope === "full"
+      ? question.answer
+      : question.answer.slice(0, scope === "library" ? 1200 : 600);
+  const note =
+    scope === "full"
+      ? "\n" + question.note
+      : scope === "library"
+        ? "\n" + question.note.slice(0, 400)
+        : "";
   const text =
     `${question.title}\n${question.tags.join(" ")}\n${question.folderPath}\n${answer}${note}`.toLowerCase();
   return terms.every((term) => text.includes(term));

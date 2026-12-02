@@ -24,16 +24,21 @@ import {
   releaseSummaryFields,
   releases,
   subscriptions,
+  type PublishedDeckGroup,
+  type PublishedQuestion,
 } from "@/db/schema";
 import { body, route } from "@/server/api";
 import {
   buildOwnedPublishSubtree,
   ownedDeck,
+  publishedQuestion,
   withWorkspaceEtag,
 } from "@/server/workspace";
 import {
   computeUnpublishedDiff,
   MAX_BATCH_PUBLISH_DECKS,
+  MAX_RELEASE_LABEL_LENGTH,
+  type ReleaseSnapshotLike,
 } from "@/lib/subscriptions";
 import { AppError } from "@/server/errors";
 import { deckIdSchema, questionIdSchema } from "@/server/resource-ids";
@@ -41,6 +46,7 @@ import { deckFields } from "@/server/content-fields";
 import {
   buildServerFolderTree,
   collectOwnedAncestorIds,
+  collectOwnedSubtreeIds,
   createFolderInTx,
   deleteFolderToTrashInTx,
   dissolveFolderInTx,
@@ -59,11 +65,29 @@ type PublicationIds = Map<string, Map<string, string>>;
 const deckColorSchema = z.enum(["sage", "blue", "sand", "rose"]);
 const publishVisibilitySchema = z.enum(["public", "unlisted"]);
 const conflictStrategySchema = z.enum(["abort", "merge", "keepBoth"]);
+const releaseLabelSchema = z
+  .string()
+  .max(128, `版本标签最多 ${MAX_RELEASE_LABEL_LENGTH} 个字符。`)
+  .transform((v) =>
+    v
+      .replace(/[\r\n\t\p{Cc}]+/gu, " ")
+      .replace(/\s+/g, " ")
+      .trim(),
+  )
+  .pipe(
+    z
+      .string()
+      .max(
+        MAX_RELEASE_LABEL_LENGTH,
+        `版本标签最多 ${MAX_RELEASE_LABEL_LENGTH} 个字符。`,
+      ),
+  );
 
 const batchPublishItemSchema = z.object({
   deckId: deckIdSchema,
   expectedVersion: z.number().int().nonnegative(),
   visibility: publishVisibilitySchema.optional(),
+  label: releaseLabelSchema.optional(),
   summary: z.string().max(1000).optional(),
   skipUnchanged: z.boolean().optional(),
 });
@@ -125,6 +149,7 @@ const schema = z.discriminatedUnion("action", [
     deckId: deckIdSchema,
     expectedVersion: z.number().int().nonnegative(),
     visibility: publishVisibilitySchema,
+    label: releaseLabelSchema.default(""),
     summary: z.string().max(1000).default(""),
   }),
   z.object({
@@ -141,6 +166,7 @@ const schema = z.discriminatedUnion("action", [
         "包含重复的文件夹标识。",
       ),
     defaultVisibility: publishVisibilitySchema.default("public"),
+    defaultLabel: releaseLabelSchema.default(""),
     defaultSummary: z.string().max(1000).default(""),
     skipUnchanged: z.boolean().default(false),
   }),
@@ -187,97 +213,106 @@ const schema = z.discriminatedUnion("action", [
   }),
 ]);
 
-async function publishDeckInTx(
+const questionSummaryColumns = {
+  id: questions.id,
+  deckId: questions.deckId,
+  position: questions.position,
+  parentId: questions.parentId,
+  title: questions.title,
+  tags: questions.tags,
+  revision: questions.revision,
+  majorRevision: questions.majorRevision,
+  needsEditing: questions.needsEditing,
+  archived: questions.archived,
+  createdAt: questions.createdAt,
+  updatedAt: questions.updatedAt,
+  hasAnswer: questions.hasAnswer,
+  answerDigest: questions.answerDigest,
+};
+
+type QuestionSummaryRow = {
+  id: string;
+  deckId: string | null;
+  position: number;
+  parentId: string | null;
+  title: string;
+  tags: string[];
+  revision: number;
+  majorRevision: number;
+  needsEditing: boolean;
+  archived: boolean;
+  createdAt: Date;
+  updatedAt: Date;
+  hasAnswer: boolean;
+  answerDigest: string;
+};
+
+function buildGroupsForSubtree(
+  ownedTree: ServerFolderTree,
+  rootDeckId: string,
+  subtreeIds: readonly string[],
+): PublishedDeckGroup[] {
+  const groups: PublishedDeckGroup[] = [];
+  for (const id of subtreeIds) {
+    if (id === rootDeckId) continue;
+    const node = ownedTree.byId.get(id);
+    if (!node) continue;
+    groups.push({
+      id: node.id,
+      parentId: node.parentId === rootDeckId ? null : (node.parentId ?? null),
+      title: node.title,
+      category: "",
+      description: node.description,
+      position: 0,
+    });
+  }
+  return groups;
+}
+
+function isDeckSyncedBySummary(
+  deck: typeof decks.$inferSelect,
+  visibility: "public" | "unlisted",
+  groups: readonly PublishedDeckGroup[],
+  summaries: readonly QuestionSummaryRow[],
+  latest: ReleaseSnapshotLike | undefined,
+): boolean {
+  if (!latest || deck.visibility !== visibility) return false;
+  if (!latest.questions.every((q) => q.archived || Boolean(q.answerDigest)))
+    return false;
+  const { publishStatus } = computeUnpublishedDiff(
+    {
+      title: deck.title,
+      description: deck.description,
+      groups,
+      questions: summaries.map((q) => ({
+        id: q.id,
+        groupId: q.deckId === deck.id ? null : q.deckId,
+        position: q.position,
+        title: q.title,
+        answer: "",
+        answerDigest: q.answerDigest,
+        tags: q.tags,
+        revision: q.revision,
+        majorRevision: q.majorRevision,
+        archived: q.archived,
+      })),
+    },
+    latest,
+  );
+  return publishStatus === "synced";
+}
+
+async function loadPublicationIds(
   tx: Transaction,
   userId: string,
-  deck: typeof decks.$inferSelect,
-  options: {
-    expectedVersion: number;
-    visibility: "public" | "unlisted";
-    summary: string;
-    skipUnchanged?: boolean;
-    ownedTree?: ServerFolderTree;
-    publicationIds?: PublicationIds;
-  },
-): Promise<{ deckId: string; version: number; skipped: boolean }> {
-  if (deck.publishedVersion !== options.expectedVersion) {
-    throw new AppError(409, `「${deck.title}」已有新版本，请刷新后再发布。`);
-  }
-
-  // Load author's active folder tree to collect the recursive owned subtree (subscriptions structurally excluded).
-  const ownedTree =
-    options.ownedTree ??
-    buildServerFolderTree(await loadActiveOwnedFolders(tx, userId));
-  const rootFolder = ownedTree.byId.get(deck.id) ?? deck;
-  const subtreeFolderIds = new Set<string>([deck.id]);
-  {
-    const stack = [deck.id];
-    while (stack.length) {
-      const cur = stack.pop()!;
-      for (const child of ownedTree.children.get(cur) ?? []) {
-        if (!subtreeFolderIds.has(child.id)) {
-          subtreeFolderIds.add(child.id);
-          stack.push(child.id);
-        }
-      }
-    }
-  }
-
-  const { sourceText, ...questionColumns } = getTableColumns(questions);
-  const rawItems = await tx
-    .select({ ...questionColumns, answer: questionMarkdownFields.answer })
-    .from(questions)
-    .where(
-      and(
-        eq(questions.ownerId, userId),
-        inArray(questions.deckId, [...subtreeFolderIds]),
-        isNull(questions.deletedAt),
-        isNull(questions.purgedAt),
-      ),
-    );
-  const subtree = buildOwnedPublishSubtree(ownedTree, rootFolder, rawItems);
-
-  if (
-    !deck.publishedVersion &&
-    !subtree.rawQuestions.some((q) => !q.archived)
-  ) {
-    throw new AppError(400, `「${deck.title}」还没有题目，请先导入。`);
-  }
-
-  if (options.skipUnchanged && deck.publishedVersion > 0) {
-    const draftDigests = new Map(rawItems.map((q) => [q.id, q.answerDigest]));
-    const [latest] = await tx
-      .select(releaseSummaryFields)
-      .from(releases)
-      .where(
-        and(
-          eq(releases.deckId, deck.id),
-          eq(releases.version, deck.publishedVersion),
-        ),
-      );
-    const { publishStatus } = computeUnpublishedDiff(
-      {
-        title: deck.title,
-        description: deck.description,
-        groups: subtree.groups,
-        questions: subtree.questions.map((q) => ({
-          ...q,
-          answerDigest: draftDigests.get(q.id),
-        })),
-      },
-      latest,
-    );
-    if (publishStatus === "synced" && deck.visibility === options.visibility) {
-      return { deckId: deck.id, version: deck.publishedVersion, skipped: true };
-    }
-  }
-
-  const version = deck.publishedVersion + 1;
-  const prior = options.publicationIds ?? new Map();
-  const missing = subtree.questions
-    .map((q) => q.id)
-    .filter((id) => !prior.has(id));
-  if (missing.length) {
+  sourceIds: readonly string[],
+  prior: PublicationIds = new Map(),
+): Promise<PublicationIds> {
+  const missing = sourceIds.filter((id) => !prior.has(id));
+  if (!missing.length) return prior;
+  for (const id of missing) prior.set(id, new Map());
+  for (let offset = 0; offset < missing.length; offset += 2000) {
+    const chunk = missing.slice(offset, offset + 2000);
     const rows = await tx
       .select({
         deckId: publicationQuestionIds.deckId,
@@ -288,16 +323,40 @@ async function publishDeckInTx(
       .where(
         and(
           eq(publicationQuestionIds.ownerId, userId),
-          sql`${publicationQuestionIds.sourceId} in (select jsonb_array_elements_text(${JSON.stringify(missing)}::jsonb))`,
+          inArray(publicationQuestionIds.sourceId, chunk),
         ),
       );
-    for (const id of missing) prior.set(id, new Map());
-    for (const row of rows)
+    for (const row of rows) {
       prior.get(row.sourceId)!.set(row.deckId, row.questionId);
+    }
   }
+  return prior;
+}
+
+async function writeReleaseInTx(
+  tx: Transaction,
+  userId: string,
+  deck: typeof decks.$inferSelect,
+  options: {
+    visibility: "public" | "unlisted";
+    label: string;
+    summary: string;
+    ownedTree: ServerFolderTree;
+    groups: PublishedDeckGroup[];
+    questions: PublishedQuestion[];
+    publicationIds: PublicationIds;
+  },
+): Promise<number> {
+  const version = deck.publishedVersion + 1;
+  const prior = await loadPublicationIds(
+    tx,
+    userId,
+    options.questions.map((q) => q.id),
+    options.publicationIds,
+  );
 
   const aliases: (typeof questions.$inferInsert)[] = [];
-  const snapshots = subtree.questions.map((serialized) => {
+  const snapshots = options.questions.map((serialized) => {
     const sourceId = serialized.id;
     const locations = prior.get(sourceId)!;
     const previous = locations.get(deck.id);
@@ -329,8 +388,9 @@ async function publishDeckInTx(
     version,
     title: deck.title,
     description: deck.description,
+    label: options.label,
     summary: options.summary,
-    groups: subtree.groups,
+    groups: options.groups,
     questions: snapshots,
   });
   await tx
@@ -359,7 +419,7 @@ async function publishDeckInTx(
       .filter((id) => id !== userId);
 
     if (targets.length) {
-      const ancestorIds = collectOwnedAncestorIds(ownedTree, deck.id);
+      const ancestorIds = collectOwnedAncestorIds(options.ownedTree, deck.id);
       if (ancestorIds.length) {
         const coveredByAncestor = await tx
           .select({ userId: subscriptions.userId })
@@ -391,7 +451,99 @@ async function publishDeckInTx(
     }
   }
 
-  return { deckId: deck.id, version, skipped: false };
+  return version;
+}
+
+async function publishDeckInTx(
+  tx: Transaction,
+  userId: string,
+  deck: typeof decks.$inferSelect,
+  options: {
+    expectedVersion: number;
+    visibility: "public" | "unlisted";
+    label: string;
+    summary: string;
+    skipUnchanged?: boolean;
+    ownedTree?: ServerFolderTree;
+    publicationIds?: PublicationIds;
+  },
+): Promise<{ deckId: string; version: number; label: string; skipped: boolean }> {
+  if (deck.publishedVersion !== options.expectedVersion) {
+    throw new AppError(409, `「${deck.title}」已有新版本，请刷新后再发布。`);
+  }
+
+  // Load author's active folder tree to collect the recursive owned subtree (subscriptions structurally excluded).
+  const ownedTree =
+    options.ownedTree ??
+    buildServerFolderTree(await loadActiveOwnedFolders(tx, userId));
+  const rootFolder = ownedTree.byId.get(deck.id) ?? deck;
+  const subtreeFolderIds = collectOwnedSubtreeIds(ownedTree, rootFolder.id);
+
+  if (options.skipUnchanged && deck.publishedVersion > 0) {
+    const [summaries, [latest]] = await Promise.all([
+      tx
+        .select(questionSummaryColumns)
+        .from(questions)
+        .where(
+          and(
+            eq(questions.ownerId, userId),
+            inArray(questions.deckId, subtreeFolderIds),
+            isNull(questions.deletedAt),
+            isNull(questions.purgedAt),
+          ),
+        ),
+      tx
+        .select(releaseSummaryFields)
+        .from(releases)
+        .where(
+          and(
+            eq(releases.deckId, deck.id),
+            eq(releases.version, deck.publishedVersion),
+          ),
+        ),
+    ]);
+    const groups = buildGroupsForSubtree(ownedTree, deck.id, subtreeFolderIds);
+    if (isDeckSyncedBySummary(deck, options.visibility, groups, summaries, latest)) {
+      return {
+        deckId: deck.id,
+        version: deck.publishedVersion,
+        label: latest?.label ?? "",
+        skipped: true,
+      };
+    }
+  }
+
+  const { sourceText, ...questionColumns } = getTableColumns(questions);
+  const rawItems = await tx
+    .select({ ...questionColumns, answer: questionMarkdownFields.answer })
+    .from(questions)
+    .where(
+      and(
+        eq(questions.ownerId, userId),
+        inArray(questions.deckId, subtreeFolderIds),
+        isNull(questions.deletedAt),
+        isNull(questions.purgedAt),
+      ),
+    );
+  const subtree = buildOwnedPublishSubtree(ownedTree, rootFolder, rawItems);
+
+  if (
+    !deck.publishedVersion &&
+    !subtree.rawQuestions.some((q) => !q.archived)
+  ) {
+    throw new AppError(400, `「${deck.title}」还没有题目，请先导入。`);
+  }
+
+  const version = await writeReleaseInTx(tx, userId, deck, {
+    visibility: options.visibility,
+    label: options.label,
+    summary: options.summary,
+    ownedTree,
+    groups: subtree.groups,
+    questions: subtree.questions,
+    publicationIds: options.publicationIds ?? new Map(),
+  });
+  return { deckId: deck.id, version, label: options.label, skipped: false };
 }
 
 async function applySubscriptionUpdate(
@@ -607,9 +759,13 @@ export const POST = route(async (request, user) => {
           const published = await publishDeckInTx(tx, user.id, deck, {
             expectedVersion: data.expectedVersion,
             visibility: data.visibility,
+            label: data.label,
             summary: data.summary,
           });
-          return { version: published.version };
+          return {
+            version: published.version,
+            ...(published.label ? { label: published.label } : {}),
+          };
         }),
       );
     }
@@ -618,6 +774,228 @@ export const POST = route(async (request, user) => {
       const deckIds = data.items.map((item) => item.deckId);
       let publishingFolder: string | undefined;
       try {
+        // Phase 1: lock-free read-only snapshot using summaries + answerDigest;
+        // read full answer/validation only for folders that actually need publishing.
+        const prepared = await db.transaction(
+          async (tx) => {
+            const startedAt = Date.now();
+            const {
+              rows: [{ snapshot }],
+            } = await tx.execute<{ snapshot: string }>(
+              sql`select pg_current_snapshot()::text as snapshot`,
+            );
+            const phase1Decks = await tx
+              .select()
+              .from(decks)
+              .where(
+                and(
+                  inArray(decks.id, deckIds),
+                  eq(decks.ownerId, user.id),
+                  isNull(decks.deletedAt),
+                ),
+              );
+            const deckById = new Map(phase1Decks.map((d) => [d.id, d]));
+            if (deckById.size !== deckIds.length) {
+              throw new AppError(404, "部分文件夹不存在或没有发布权限。");
+            }
+            const ownedTree = buildServerFolderTree(
+              await loadActiveOwnedFolders(tx, user.id),
+            );
+            const orderedItems = [...data.items].sort(
+              (a, b) =>
+                folderDepth(ownedTree, a.deckId) -
+                folderDepth(ownedTree, b.deckId),
+            );
+            for (const item of orderedItems) {
+              const deck = deckById.get(item.deckId)!;
+              if (deck.publishedVersion !== item.expectedVersion) {
+                throw new AppError(
+                  409,
+                  `「${deck.title}」已有新版本，请刷新后再发布。`,
+                );
+              }
+            }
+            const allSubtreeFolderIds = new Set<string>();
+            const subtreeIdsByDeck = new Map<string, string[]>();
+            for (const item of orderedItems) {
+              const ids = collectOwnedSubtreeIds(ownedTree, item.deckId);
+              subtreeIdsByDeck.set(item.deckId, ids);
+              for (const id of ids) allSubtreeFolderIds.add(id);
+            }
+            const summaryRows = allSubtreeFolderIds.size
+              ? await tx
+                  .select(questionSummaryColumns)
+                  .from(questions)
+                  .where(
+                    and(
+                      eq(questions.ownerId, user.id),
+                      inArray(questions.deckId, [...allSubtreeFolderIds]),
+                      isNull(questions.deletedAt),
+                      isNull(questions.purgedAt),
+                    ),
+                  )
+              : [];
+            const summariesByDeck = new Map<string, QuestionSummaryRow[]>();
+            for (const row of summaryRows) {
+              if (!row.deckId) continue;
+              const bucket = summariesByDeck.get(row.deckId);
+              if (bucket) bucket.push(row);
+              else summariesByDeck.set(row.deckId, [row]);
+            }
+            const skipCheckDeckIds = orderedItems
+              .filter(
+                (item) =>
+                  (item.skipUnchanged ?? data.skipUnchanged) &&
+                  deckById.get(item.deckId)!.publishedVersion > 0,
+              )
+              .map((item) => item.deckId);
+            const latestReleases = skipCheckDeckIds.length
+              ? await tx
+                  .select(releaseSummaryFields)
+                  .from(releases)
+                  .innerJoin(
+                    decks,
+                    and(
+                      eq(releases.deckId, decks.id),
+                      eq(releases.version, decks.publishedVersion),
+                    ),
+                  )
+                  .where(inArray(releases.deckId, skipCheckDeckIds))
+              : [];
+            const latestByDeck = new Map(
+              latestReleases.map((r) => [r.deckId, r]),
+            );
+
+            const preparedItems: {
+              item: (typeof orderedItems)[number];
+              deck: typeof decks.$inferSelect;
+              visibility: "public" | "unlisted";
+              label: string;
+              existingLabel: string;
+              summary: string;
+              groups: PublishedDeckGroup[];
+              summaries: QuestionSummaryRow[];
+              skipped: boolean;
+            }[] = [];
+            const questionIdsToRead = new Set<string>();
+            for (const item of orderedItems) {
+              const deck = deckById.get(item.deckId)!;
+              const visibility = item.visibility ?? data.defaultVisibility;
+              const label = item.label ?? data.defaultLabel;
+              const summary = item.summary ?? data.defaultSummary;
+              const skipUnchanged = item.skipUnchanged ?? data.skipUnchanged;
+              const subtreeIds = subtreeIdsByDeck.get(deck.id)!;
+              const groups = buildGroupsForSubtree(
+                ownedTree,
+                deck.id,
+                subtreeIds,
+              );
+              const deckSummaries: QuestionSummaryRow[] = [];
+              for (const fid of subtreeIds) {
+                const bucket = summariesByDeck.get(fid);
+                if (bucket) deckSummaries.push(...bucket);
+              }
+              if (
+                !deck.publishedVersion &&
+                !deckSummaries.some((q) => !q.archived)
+              ) {
+                throw new AppError(
+                  400,
+                  `「${deck.title}」还没有题目，请先导入。`,
+                );
+              }
+              const latestRel = latestByDeck.get(deck.id);
+              const skipped =
+                skipUnchanged &&
+                deck.publishedVersion > 0 &&
+                isDeckSyncedBySummary(
+                  deck,
+                  visibility,
+                  groups,
+                  deckSummaries,
+                  latestRel,
+                );
+              if (!skipped) {
+                for (const q of deckSummaries) questionIdsToRead.add(q.id);
+              }
+              preparedItems.push({
+                item,
+                deck,
+                visibility,
+                label,
+                existingLabel: latestRel?.label ?? "",
+                summary,
+                groups,
+                summaries: deckSummaries,
+                skipped,
+              });
+            }
+
+            const bodyByQuestionId = new Map<
+              string,
+              {
+                answer: string;
+                validation: typeof questions.$inferSelect.validation;
+              }
+            >();
+            const readIds = [...questionIdsToRead];
+            for (let offset = 0; offset < readIds.length; offset += 2000) {
+              const chunk = readIds.slice(offset, offset + 2000);
+              const bodies = await tx
+                .select({
+                  id: questions.id,
+                  answer: questionMarkdownFields.answer,
+                  validation: questions.validation,
+                })
+                .from(questions)
+                .where(
+                  and(
+                    eq(questions.ownerId, user.id),
+                    inArray(questions.id, chunk),
+                  ),
+                );
+              for (const row of bodies) {
+                bodyByQuestionId.set(row.id, {
+                  answer: row.answer,
+                  validation: row.validation,
+                });
+              }
+            }
+            const serializedByDeck = new Map<string, PublishedQuestion[]>();
+            for (const prep of preparedItems) {
+              if (prep.skipped) continue;
+              serializedByDeck.set(
+                prep.deck.id,
+                prep.summaries.map((q) => {
+                  const loaded = bodyByQuestionId.get(q.id)!;
+                  return publishedQuestion(
+                    {
+                      ...q,
+                      answer: loaded.answer,
+                      validation: loaded.validation,
+                    },
+                    {
+                      deckId: prep.deck.id,
+                      groupId: q.deckId === prep.deck.id ? null : q.deckId,
+                    },
+                  );
+                }),
+              );
+            }
+            return {
+              snapshot,
+              startedAt,
+              ownedTree,
+              orderedItems,
+              preparedItems,
+              serializedByDeck,
+              questionIdsToRead: readIds,
+            };
+          },
+          { isolationLevel: "repeatable read", accessMode: "read only" },
+        );
+
+        // Phase 2: short locked write transaction with version + change verification.
         const result = await db.transaction(async (tx) => {
           await lockUserTree(tx, user.id);
           const locked = await tx
@@ -636,33 +1014,105 @@ export const POST = route(async (request, user) => {
           if (deckById.size !== deckIds.length) {
             throw new AppError(404, "部分文件夹不存在或没有发布权限。");
           }
-          // Publish ancestors before descendants so autoSubscribeNew ancestor coverage deduplicates cleanly.
-          const ownedTree = buildServerFolderTree(
-            await loadActiveOwnedFolders(tx, user.id),
-          );
-          const orderedItems = [...data.items].sort(
-            (a, b) =>
-              folderDepth(ownedTree, a.deckId) -
-              folderDepth(ownedTree, b.deckId),
-          );
+          for (const item of prepared.orderedItems) {
+            const deck = deckById.get(item.deckId)!;
+            if (deck.publishedVersion !== item.expectedVersion) {
+              throw new AppError(
+                409,
+                `「${deck.title}」已有新版本，请刷新后再发布。`,
+              );
+            }
+          }
+          const freshEnough = Date.now() - prepared.startedAt < 60_000;
+          const {
+            rows: [{ changed }],
+          } = freshEnough
+            ? await tx.execute<{ changed: boolean }>(sql`
+                with baseline as (select ${prepared.snapshot}::pg_snapshot as snapshot)
+                select exists (
+                  select 1 from workspace_changes, baseline
+                  where user_id = ${user.id}
+                    and kind in ('question', 'layout')
+                    and transaction_id >= pg_snapshot_xmin(snapshot)::text::bigint
+                    and not pg_visible_in_snapshot(transaction_id::text::xid8, snapshot)
+                ) as changed
+              `)
+            : { rows: [{ changed: true }] };
+
           const publicationIds: PublicationIds = new Map();
           const results: {
             deckId: string;
             version: number;
+            label?: string;
             skipped: boolean;
           }[] = [];
-          for (const item of orderedItems) {
-            const deck = deckById.get(item.deckId)!;
-            publishingFolder = deck.title;
-            const published = await publishDeckInTx(tx, user.id, deck, {
-              expectedVersion: item.expectedVersion,
-              visibility: item.visibility ?? data.defaultVisibility,
-              summary: item.summary ?? data.defaultSummary,
-              skipUnchanged: item.skipUnchanged ?? data.skipUnchanged,
-              ownedTree,
-              publicationIds,
-            });
-            results.push(published);
+
+          if (!changed) {
+            if (prepared.questionIdsToRead.length) {
+              await loadPublicationIds(
+                tx,
+                user.id,
+                prepared.questionIdsToRead,
+                publicationIds,
+              );
+            }
+            for (const prep of prepared.preparedItems) {
+              const deck = deckById.get(prep.deck.id)!;
+              if (prep.skipped) {
+                results.push({
+                  deckId: deck.id,
+                  version: deck.publishedVersion,
+                  ...(prep.existingLabel ? { label: prep.existingLabel } : {}),
+                  skipped: true,
+                });
+                continue;
+              }
+              publishingFolder = deck.title;
+              const version = await writeReleaseInTx(tx, user.id, deck, {
+                visibility: prep.visibility,
+                label: prep.label,
+                summary: prep.summary,
+                ownedTree: prepared.ownedTree,
+                groups: prep.groups,
+                questions: prepared.serializedByDeck.get(deck.id)!,
+                publicationIds,
+              });
+              results.push({
+                deckId: deck.id,
+                version,
+                ...(prep.label ? { label: prep.label } : {}),
+                skipped: false,
+              });
+            }
+          } else {
+            // Publish ancestors before descendants so autoSubscribeNew ancestor coverage deduplicates cleanly.
+            const ownedTree = buildServerFolderTree(
+              await loadActiveOwnedFolders(tx, user.id),
+            );
+            const orderedItems = [...data.items].sort(
+              (a, b) =>
+                folderDepth(ownedTree, a.deckId) -
+                folderDepth(ownedTree, b.deckId),
+            );
+            for (const item of orderedItems) {
+              const deck = deckById.get(item.deckId)!;
+              publishingFolder = deck.title;
+              const published = await publishDeckInTx(tx, user.id, deck, {
+                expectedVersion: item.expectedVersion,
+                visibility: item.visibility ?? data.defaultVisibility,
+                label: item.label ?? data.defaultLabel,
+                summary: item.summary ?? data.defaultSummary,
+                skipUnchanged: item.skipUnchanged ?? data.skipUnchanged,
+                ownedTree,
+                publicationIds,
+              });
+              results.push({
+                deckId: published.deckId,
+                version: published.version,
+                ...(published.label ? { label: published.label } : {}),
+                skipped: published.skipped,
+              });
+            }
           }
           publishingFolder = undefined;
           const publishedCount = results.filter((r) => !r.skipped).length;

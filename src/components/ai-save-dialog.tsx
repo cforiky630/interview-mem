@@ -1,11 +1,13 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { BookmarkPlus, Layers2, Loader2 } from "lucide-react";
 import type { ChatMessage, DeckView, QuestionView } from "@/lib/types";
+import type { WorkspaceMutate } from "@/lib/client";
+import { ROOT_FOLDER_LABEL } from "@/lib/folders";
 import { Button } from "./ui/button";
 import { Dialog } from "./ui/dialog";
-import { FolderSelectOptions } from "./folder-select-options";
+import { DeckFolderPickerField } from "./folder-picker";
 
 export type AiSaveTarget =
   | { kind: "note"; message: ChatMessage }
@@ -14,7 +16,8 @@ export type AiSaveTarget =
 export function AiSaveDialog({
   target,
   question,
-  ownedDecks,
+  decks,
+  mutate,
   defaultCardTitle,
   defaultDeckId,
   busy,
@@ -24,7 +27,8 @@ export function AiSaveDialog({
 }: {
   target: AiSaveTarget | null;
   question: QuestionView | undefined;
-  ownedDecks: DeckView[];
+  decks: DeckView[];
+  mutate: WorkspaceMutate;
   defaultCardTitle: string;
   defaultDeckId: string | null;
   busy: boolean;
@@ -35,18 +39,25 @@ export function AiSaveDialog({
     deckId: string | null;
   }) => Promise<boolean>;
 }) {
+  const folderFieldId = useId();
   const [heading, setHeading] = useState("AI 补充");
   const [title, setTitle] = useState("");
   const [deckId, setDeckId] = useState("");
 
   const targetKey = target ? `${target.kind}:${target.message.id}` : "";
 
+  const initializedKeyRef = useRef("");
   useEffect(() => {
-    if (!target) return;
+    if (!targetKey) {
+      initializedKeyRef.current = "";
+      return;
+    }
+    if (initializedKeyRef.current === targetKey) return;
+    initializedKeyRef.current = targetKey;
     setHeading("AI 补充");
     setTitle(defaultCardTitle);
     setDeckId(defaultDeckId ?? "");
-  }, [targetKey, target, defaultCardTitle, defaultDeckId]);
+  }, [targetKey, defaultCardTitle, defaultDeckId]);
 
   const rawContent = target?.message.content.trim() ?? "";
   const previewText =
@@ -144,16 +155,19 @@ export function AiSaveDialog({
                     onChange={(e) => setTitle(e.target.value)}
                   />
                 </label>
-                <label className="field">
-                  <span>存入文件夹</span>
-                  <select
+                <div className="field">
+                  <label htmlFor={folderFieldId}>存入文件夹</label>
+                  <DeckFolderPickerField
+                    id={folderFieldId}
+                    ariaLabel="存入文件夹"
+                    decks={decks}
+                    mutate={mutate}
+                    value={deckId || null}
+                    onChange={(id) => setDeckId(id ?? "")}
+                    rootLabel={ROOT_FOLDER_LABEL}
                     disabled={busy}
-                    value={deckId}
-                    onChange={(e) => setDeckId(e.target.value)}
-                  >
-                    <FolderSelectOptions decks={ownedDecks} includeRoot />
-                  </select>
-                </label>
+                  />
+                </div>
               </>
             )}
 
@@ -169,7 +183,7 @@ export function AiSaveDialog({
           <div className="dialog-footer">
             <Button
               type="button"
-              variant="outline"
+              variant="ghost"
               disabled={busy}
               onClick={onClose}
             >

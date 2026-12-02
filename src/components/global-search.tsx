@@ -25,12 +25,14 @@ export function GlobalSearch({
   open,
   inline,
   data,
+  revision = 0,
   onOpenChange,
   onSelect,
 }: {
   open: boolean;
   inline: boolean;
   data: Workspace;
+  revision?: number;
   onOpenChange: (open: boolean) => void;
   onSelect: (result: WorkspaceSearchResult) => void;
 }) {
@@ -40,8 +42,17 @@ export function GlobalSearch({
   const deferredQuery = useDeferredValue(query.trim());
   const input = useRef<HTMLInputElement>(null);
   const { questions, concepts } = data;
-  const [remote, setRemote] = useState<{ key: string; results: WorkspaceSearchResult[] }>();
+  const [remote, setRemote] = useState<{
+    key: string;
+    revision: number;
+    data: Workspace;
+    results: WorkspaceSearchResult[];
+  }>();
   const searchKey = filter + "\0" + deferredQuery;
+  const remoteFresh =
+    remote?.key === searchKey &&
+    remote.revision === revision &&
+    remote.data === data;
   useEffect(() => {
     if (!open || !data.compact || !deferredQuery) return;
     const controller = new AbortController();
@@ -50,22 +61,23 @@ export function GlobalSearch({
       void api<{ results: WorkspaceSearchResult[] }>("/api/workspace/search?" + params, undefined, {
         userId: data.user.id, signal: controller.signal,
       }).then(({ results }) => {
-        if (!controller.signal.aborted) setRemote({ key: searchKey, results });
+        if (!controller.signal.aborted)
+          setRemote({ key: searchKey, revision, data, results });
       }).catch(() => {});
     }, 150);
     return () => {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [data.compact, data.user.id, deferredQuery, filter, open, searchKey]);
+  }, [data, data.compact, data.user.id, deferredQuery, filter, open, revision, searchKey]);
   const localResults = useMemo(
     () =>
-      open && (!data.compact || remote?.key !== searchKey)
+      open && (!data.compact || !remoteFresh)
         ? searchWorkspace({ questions, concepts }, deferredQuery, filter)
         : [],
-    [open, questions, concepts, deferredQuery, filter, data.compact, remote?.key, searchKey],
+    [open, questions, concepts, deferredQuery, filter, data.compact, remoteFresh],
   );
-  const results = open && data.compact && remote?.key === searchKey ? remote.results : localResults;
+  const results = open && data.compact && remoteFresh ? remote!.results : localResults;
   const highlight = useMemo(() => {
     const terms = searchTerms(deferredQuery).sort(
       (a, b) => b.length - a.length,

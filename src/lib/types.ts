@@ -113,7 +113,7 @@ export type WorkspaceSyncResponse =
       concepts?: Pick<Workspace, "concepts" | "conceptFolders"> };
 
 export type WorkspaceReviewOverview = Pick<Workspace, "activity" | "recentReviews"> & {
-  stats: Omit<Workspace["stats"], "due" | "new" | "total">;
+  stats: Omit<Workspace["stats"], "due" | "new" | "total" | "reviewable">;
 };
 export type DuplicateHit = {
   id: string;
@@ -133,6 +133,8 @@ export type PublishStatus = "unpublished" | "changes" | "synced";
 export type PendingDeckUpdate = {
   fromVersion: number;
   toVersion: number;
+  fromLabel?: string;
+  toLabel?: string;
   added: number;
   updated: number;
   removed: number;
@@ -180,6 +182,8 @@ export type DeckView = {
   due: number;
   newCount: number;
   updatedAt: string;
+  releaseLabel?: string;
+  publishedAt?: string | null;
   releaseSummary: string;
   sourceDeleted: boolean;
 };
@@ -196,6 +200,7 @@ export type CatalogDeck = {
   ownerId: string;
   ownerName: string;
   publishedVersion: number;
+  releaseLabel: string;
   releaseSummary: string;
   publishedAt: string;
   count: number;
@@ -204,6 +209,7 @@ export type CatalogDeck = {
   tags: string[];
   subscribed: boolean;
   syncedVersion: number | null;
+  syncedLabel?: string | null;
   hasUpdate: boolean;
   authorFollowed: boolean;
   isOwner: boolean;
@@ -275,6 +281,7 @@ export type TrashedQuestion = {
 export type Workspace = {
   compact?: boolean;
   preview?: import("./workspace-viewport").WorkspacePreview;
+  libraryCounts?: import("./workspace-viewport").LibraryQuickCounts;
   user: { id: string; name: string; email: string };
   decks: DeckView[];
   questions: QuestionView[];
@@ -289,6 +296,7 @@ export type Workspace = {
     totalReviews: number;
     streak: number;
     total: number;
+    reviewable?: number;
     retention: number | null;
   };
   activity: { date: string; count: number }[];

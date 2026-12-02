@@ -2098,7 +2098,8 @@ export function AiIsland({
       <AiSaveDialog
         target={saveTarget}
         question={displayQuestion}
-        ownedDecks={data.decks.filter((d) => d.isOwner)}
+        decks={data.decks}
+        mutate={mutate}
         defaultCardTitle={
           displayQuestion && saveTarget?.kind === "card"
             ? suggestCardTitle(displayQuestion.title, items, saveTarget.message)

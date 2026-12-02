@@ -169,10 +169,11 @@
   white-space: nowrap;
 }
 
-.import-destination-field select {
-  width: 168px;
+.import-destination-field select,
+.import-destination-field .folder-picker-field {
+  width: 184px;
   min-width: 148px;
-  max-width: 220px;
+  max-width: 240px;
 }
 
 .import-group-field {
@@ -1461,6 +1462,7 @@
     justify-content: space-between;
   }
   .import-destination-field select,
+  .import-destination-field .folder-picker-field,
   .import-group-field select {
     flex: 1;
     width: auto;

@@ -6,6 +6,7 @@ import { hasQuestionAnswer } from "@/lib/review-queue";
 import type { Workspace, WorkspaceSyncResponse } from "@/lib/types";
 import {
   projectWorkspaceViewport,
+  libraryQuickCounts,
   WORKSPACE_MAX_WINDOW,
   WORKSPACE_PAGE_SIZE,
   type WorkspaceViewport,
@@ -70,6 +71,7 @@ export function readWorkspaceViewport(
           ? quick
           : null,
       limit,
+      shell: params.get("shell") === "1" ? true : undefined,
     };
   }
 }
@@ -173,6 +175,7 @@ async function snapshotWorkspace(
     includeRecentReviews: !view,
     compact: true,
   });
+  if (view) workspace.libraryCounts = libraryQuickCounts(workspace.questions);
   let deadline = nextLocalDay(now, workspace.settings.timeZone);
   deadline = nextDue(
     now,

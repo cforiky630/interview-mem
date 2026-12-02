@@ -9,8 +9,6 @@ import { extractSubscribeParam, parseRouteFromSearch } from "@/lib/navigation";
 import {
   viewportFromRoute,
   viewportQuery,
-  WORKSPACE_MAX_WINDOW,
-  WORKSPACE_PAGE_SIZE,
   type WorkspaceViewport,
 } from "@/lib/workspace-viewport";
 import { dateKey } from "@/lib/utils";
@@ -158,10 +156,14 @@ export function applyWorkspaceFavorites(
   });
   if (!changed) return workspace;
   const preview = workspace.preview;
+  const libraryCounts = countDelta && workspace.libraryCounts
+    ? { ...workspace.libraryCounts, favorites: workspace.libraryCounts.favorites + countDelta }
+    : workspace.libraryCounts;
   if (!countDelta || preview?.kind !== "library")
-    return { ...workspace, questions };
+    return { ...workspace, libraryCounts, questions };
   return {
     ...workspace,
+    libraryCounts,
     questions,
     preview: {
       ...preview,
@@ -645,6 +647,8 @@ export function applyLocalWorkspacePatch(
           due: 0,
           newCount: 0,
           updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : nowIso,
+          releaseLabel: "",
+          publishedAt: null,
           releaseSummary: "",
           sourceDeleted: false,
         };
@@ -1168,8 +1172,10 @@ export function browserWorkspaceViewport(): WorkspaceViewport | null {
 
 function viewportRequestQuery(view: WorkspaceViewport | null) {
   const query = viewportQuery(view);
-  if (view?.kind === "library" && view.limit)
-    query.set("limit", String(view.limit));
+  if (view?.kind === "library") {
+    query.set("shell", "1");
+    if (view.limit) query.set("limit", String(view.limit));
+  }
   return query.toString();
 }
 
@@ -1400,6 +1406,7 @@ export function useWorkspaceSync(
   const [error, setError] = useState("");
   const [syncError, setSyncError] = useState(false);
   const [pending, setPending] = useState(0);
+  const [libraryRevision, setLibraryRevision] = useState(0);
   const pendingCount = useRef(0);
   const lifetime = useRef<AbortController | null>(null);
   const refreshAbort = useRef<AbortController | null>(null);
@@ -1430,7 +1437,7 @@ export function useWorkspaceSync(
   }, []);
 
   const refresh = useCallback(
-    async (silent = false, complete = false, expand = false) => {
+    async (silent = false, complete = false) => {
       const lifeSignal = lifetime.current?.signal;
       if (!lifeSignal || lifeSignal.aborted) return null;
       if (
@@ -1446,28 +1453,27 @@ export function useWorkspaceSync(
       const signal = AbortSignal.any([lifeSignal, controller.signal]);
       try {
         const current = dataRef.current;
-        let view =
+        const destination =
           complete || (current && !current.preview)
             ? null
             : browserWorkspaceViewport();
+        // Library switches only replace the folder list. Keep the account shell
+        // and its change cursor on library or today (never question, which filters
+        // out changes on other questions).
+        const view =
+          destination?.kind === "library" &&
+          current?.preview &&
+          (current.preview.kind === "library" ||
+            (current.preview.kind === "today" && Boolean(current.libraryCounts)))
+            ? current.preview
+            : destination;
         const currentParams = viewportQuery(
           current?.preview ?? null,
         ).toString();
         const sameView = currentParams === viewportQuery(view).toString();
-        if (
-          sameView &&
-          view?.kind === "library" &&
-          current?.preview?.kind === "library"
-        ) {
-          const currentLimit = current.preview.limit ?? WORKSPACE_PAGE_SIZE;
-          view = {
-            ...view,
-            limit: expand ? currentLimit + WORKSPACE_PAGE_SIZE : currentLimit,
-          };
-        }
         const viewParams = viewportRequestQuery(view);
         let response: WorkspaceSyncResponse | undefined;
-        if (current && cursor.current && sameView && !expand) {
+        if (current && cursor.current && sameView) {
           try {
             response = await api<WorkspaceSyncResponse>(
               "/api/workspace/changes" + (viewParams ? "?" + viewParams : ""),
@@ -1513,7 +1519,14 @@ export function useWorkspaceSync(
         cursor.current = response.cursor;
         reconcile.current = false;
         lastSyncedAt.current = Date.now();
-        if (next !== latest) setData(next);
+        if (next !== latest) {
+          setData(next);
+        }
+        if (
+          latest &&
+          (next !== latest || ("cards" in response && !!response.cards?.length))
+        )
+          setLibraryRevision((n) => n + 1);
         setError("");
         setSyncError(false);
         return next;
@@ -1552,13 +1565,33 @@ export function useWorkspaceSync(
     return loading;
   }, [refresh]);
 
-  const expandWorkspaceList = useCallback(() => {
+  const rememberLibraryQuestion = useCallback((row: QuestionView) => {
     const current = dataRef.current;
-    if (current?.preview?.kind !== "library") return Promise.resolve(current);
-    if ((current.preview.limit ?? WORKSPACE_PAGE_SIZE) >= WORKSPACE_MAX_WINDOW)
-      return loadWorkspaceIndex();
-    return refresh(true, false, true);
-  }, [loadWorkspaceIndex, refresh]);
+    if (!current) return;
+    const previous = current.questions.find((q) => q.id === row.id);
+    const previousRelease = previous?.releaseVersion ?? 0;
+    const nextRelease = row.releaseVersion ?? 0;
+    if (previous === row || previousRelease > nextRelease ||
+        (previous && previousRelease === nextRelease && (previous.detailTarget?.revision ?? previous.revision) > row.revision)) return;
+    const next = keepLoadedDetail(previous, row);
+    setData({ ...current, questions: previous
+      ? current.questions.map((q) => q === previous ? next : q)
+      : [...current.questions, next] });
+  }, [setData]);
+
+  const syncLibraryFavorites = useCallback((rows: QuestionView[]) => {
+    const current = dataRef.current;
+    if (!current || !rows.length) return;
+    const favorites = new Map(rows.map((row) => [row.id, row.favorite]));
+    let changed = false;
+    const questions = current.questions.map((q) => {
+      const favorite = favorites.get(q.id);
+      if (favorite === undefined || favorite === q.favorite || favoriteWrites.current.has(q.id)) return q;
+      changed = true;
+      return { ...q, favorite };
+    });
+    if (changed) setData({ ...current, questions });
+  }, [setData]);
 
   const loadQuestion = useCallback(
     async (id: string, force = false) => {
@@ -1685,6 +1718,7 @@ export function useWorkspaceSync(
         });
         if (signal.aborted) return null;
         mutationEpoch.current += 1;
+        setLibraryRevision((n) => n + 1);
         refreshAbort.current?.abort();
         reconcile.current = true;
         const previous = dataRef.current;
@@ -1798,6 +1832,8 @@ export function useWorkspaceSync(
     toggleFavorite,
     loadQuestion,
     loadWorkspaceIndex,
-    expandWorkspaceList,
+    rememberLibraryQuestion,
+    syncLibraryFavorites,
+    libraryRevision,
   };
 }

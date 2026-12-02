@@ -57,7 +57,6 @@ import {
   normalizeConceptKey,
   parseConceptAliasesInput,
   sortConceptsNatural,
-  type ConceptFolderFlatItem,
 } from "@/lib/concepts";
 import { MAX_FOLDER_DEPTH } from "@/lib/folders";
 import {
@@ -91,6 +90,7 @@ import { ActionMenu } from "./ui/action-menu";
 import { Button } from "./ui/button";
 import { Dialog } from "./ui/dialog";
 import { FolderBreadcrumbs } from "./folder-breadcrumbs";
+import { ConceptFolderPickerField } from "./folder-picker";
 import { useDiscretePresence } from "./use-discrete-presence";
 import "./concepts.css";
 
@@ -484,7 +484,7 @@ const ConceptKvCreateRow = memo(function ConceptKvCreateRow({
 const ConceptKvEditRow = memo(function ConceptKvEditRow({
   concept,
   concepts,
-  flatFolders,
+  conceptFolders,
   mutate,
   setRowRef,
   onDone,
@@ -493,7 +493,7 @@ const ConceptKvEditRow = memo(function ConceptKvEditRow({
 }: {
   concept: ConceptView;
   concepts: readonly ConceptView[];
-  flatFolders: readonly ConceptFolderFlatItem[];
+  conceptFolders: readonly ConceptFolderView[];
   mutate: WorkspaceMutate;
   setRowRef: (id: string, el: HTMLTableRowElement | null) => void;
   onDone: () => void;
@@ -710,21 +710,18 @@ const ConceptKvEditRow = memo(function ConceptKvEditRow({
         >
           <div className="concept-kv-extra-inner">
             <div className="concept-kv-extra-tray">
-              <select
-                className="concept-kv-extra-select"
-                aria-label="所在文件夹"
-                value={folderId ?? ""}
+              <ConceptFolderPickerField
+                compact
+                className="concept-kv-extra-select-wrap"
+                ariaLabel="所在文件夹"
+                popoverLabel="选择概念文件夹"
+                folders={conceptFolders}
+                mutate={mutate}
+                value={folderId}
+                onChange={setFolderId}
+                rootLabel={`${CONCEPT_ROOT_LABEL}（根目录）`}
                 disabled={busy}
-                onChange={(e) => setFolderId(e.target.value || null)}
-              >
-                <option value="">{CONCEPT_ROOT_LABEL}（根目录）</option>
-                {flatFolders.map((item) => (
-                  <option key={item.folder.id} value={item.folder.id}>
-                    {"　".repeat(Math.max(0, item.depth - 1))}
-                    {item.folder.title}
-                  </option>
-                ))}
-              </select>
+              />
 
               <input
                 type="text"
@@ -2160,7 +2157,7 @@ export function ConceptsView({
                           key={concept.id}
                           concept={concept}
                           concepts={concepts}
-                          flatFolders={index.flatList}
+                          conceptFolders={conceptFolders}
                           mutate={mutate}
                           setRowRef={setRowRef}
                           onDone={() => setEditingId(null)}

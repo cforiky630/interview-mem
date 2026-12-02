@@ -17,6 +17,7 @@ type LibraryViewport = {
   groupId: string | null;
   quick: "favorites" | "inbox" | "archived" | null;
   limit?: number;
+  shell?: boolean;
 };
 export type WorkspaceViewport =
   | LibraryViewport
@@ -35,14 +36,17 @@ export type DashboardOverview = {
   learningCount: number;
 };
 
-export type LibraryOverview = {
-  tags: string[];
-  total: number;
+export type LibraryQuickCounts = {
   all: number;
   favorites: number;
   inbox: number;
   archived: number;
   duplicates: number;
+};
+
+export type LibraryOverview = LibraryQuickCounts & {
+  tags: string[];
+  total: number;
   sessionReady: number;
   cramCount: number;
   groupDirectCounts: [string, number][];
@@ -157,8 +161,11 @@ export function libraryBrowseQuestions(data: Workspace, view: LibraryViewport) {
   });
 }
 
-export function libraryTags(questions: QuestionView[]) {
-  const counts = new Map<string, number>();
+export function libraryTags(
+  questions: readonly Pick<QuestionView, "tags">[],
+  tagCounts: Iterable<[string, number]> = [],
+) {
+  const counts = new Map(tagCounts);
   for (const question of questions)
     for (const tag of question.tags)
       counts.set(tag, (counts.get(tag) ?? 0) + 1);
@@ -166,6 +173,17 @@ export function libraryTags(questions: QuestionView[]) {
     .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], "zh-CN"))
     .slice(0, 12)
     .map(([tag]) => tag);
+}
+
+export function libraryQuickCounts(questions: QuestionView[]): LibraryQuickCounts {
+  const active = questions.filter((question) => !question.archived);
+  return {
+    all: active.length,
+    favorites: active.filter((question) => question.favorite).length,
+    archived: questions.length - active.length,
+    inbox: active.filter((question) => question.isOwner && question.needsEditing).length,
+    duplicates: findExactDuplicateClusters(questions).length,
+  };
 }
 
 export function projectWorkspaceViewport(
@@ -195,6 +213,24 @@ export function projectWorkspaceViewport(
     };
   }
 
+  if (view.kind === "library" && view.shell) {
+    return {
+      ...data,
+      preview: {
+        ...view,
+        library: {
+          ...(data.libraryCounts ?? libraryQuickCounts(data.questions)),
+          tags: [],
+          total: 0,
+          sessionReady: 0,
+          cramCount: 0,
+          groupDirectCounts: [],
+        },
+      },
+      questions: [],
+    };
+  }
+
   const pool = libraryBrowseQuestions(data, view);
   const active = data.questions.filter((question) => !question.archived);
   const scopedDeck = data.decks.find(({ id }) => id === view.folderId);
@@ -218,15 +254,9 @@ export function projectWorkspaceViewport(
         ),
       });
   const library: LibraryOverview = {
+    ...(data.libraryCounts ?? libraryQuickCounts(data.questions)),
     tags: libraryTags(pool),
     total: pool.length,
-    all: active.length,
-    favorites: active.filter((question) => question.favorite).length,
-    archived: data.questions.length - active.length,
-    inbox: active.filter(
-      (question) => question.isOwner && question.needsEditing,
-    ).length,
-    duplicates: findExactDuplicateClusters(data.questions).length,
     sessionReady: folderReview?.queue.length ?? 0,
     cramCount: folderReview?.active.length ?? 0,
     groupDirectCounts: [...groupDirectCounts],

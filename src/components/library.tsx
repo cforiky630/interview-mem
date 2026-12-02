@@ -5,10 +5,12 @@ import {
   useCallback,
   useDeferredValue,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
 } from "react";
+import { flushSync } from "react-dom";
 import {
   Archive,
   ArrowLeft,
@@ -29,6 +31,7 @@ import {
   Globe,
   Link2,
   Loader2,
+  MoreHorizontal,
   PenLine,
   Play,
   RotateCcw,
@@ -48,6 +51,7 @@ import type {
   QuestionView,
   Workspace,
 } from "@/lib/types";
+import type { LibraryListQuery, LibraryReadingScope } from "@/lib/library-pages";
 import { LIBRARY_INBOX_LABEL, type LibraryQuickView } from "@/lib/navigation";
 import {
   RequestError,
@@ -63,21 +67,22 @@ import {
   findExactDuplicateClusters,
   folderQuestionScope,
   readRecentQuestionIds,
-  sortQuestionsList,
   type ItemSortKey,
 } from "@/lib/folders";
 import {
   buildReviewQueue,
   hasQuestionAnswer,
-  isInQuestionScope,
   isQuestionDue,
   isQuestionMajorRevisionDue,
 } from "@/lib/review-queue";
 import { relativeDue } from "@/lib/utils";
+import {
+  formatDiffSummary,
+  formatReleaseDate,
+  formatReleaseUpdatedBadge,
+} from "@/lib/subscriptions";
 import { ActionMenu } from "./ui/action-menu";
-import { matchesQuestionSearch } from "@/lib/workspace-search";
-import { libraryBrowseQuestions, libraryTags, WORKSPACE_PAGE_SIZE } from "@/lib/workspace-viewport";
-import { useWorkspaceMatches } from "./use-workspace-matches";
+import { useLibraryPages, type LibraryPageCache } from "./use-library-pages";
 import { Button } from "./ui/button";
 import { FolderBreadcrumbs, type FolderBreadcrumbItem } from "./folder-breadcrumbs";
 import {
@@ -110,11 +115,15 @@ export type LibraryProps = {
   selectionResetToken?: number;
   mutate: WorkspaceMutate;
   loadWorkspaceIndex: () => Promise<Workspace | null>;
-  expandWorkspaceList: () => Promise<Workspace | null>;
+  listingActive: boolean;
+  listingCache: LibraryPageCache;
+  listingRevision: number;
+  onListingRows: (rows: QuestionView[]) => void;
+  mobile: boolean;
   onSelectFolder: (folderId: string | null, subGroupId?: string | null) => void;
   onSelectSubGroup: (subGroupId: string | null) => void;
   onSelectQuickView: (quick: LibraryQuickView | null) => void;
-  onOpenQuestion: (q: QuestionView, orderedIds?: string[]) => void;
+  onOpenQuestion: (q: QuestionView, orderedIds?: string[], scope?: LibraryReadingScope) => void;
   onPractice: (q: QuestionView) => void;
   onReviewFolder: (folderId?: string, groupId?: string | null) => void;
   onCram: (questions: QuestionView[], label: string) => void;
@@ -161,7 +170,11 @@ export function Library({
   selectionResetToken = 0,
   mutate,
   loadWorkspaceIndex,
-  expandWorkspaceList,
+  listingActive,
+  listingCache,
+  listingRevision,
+  onListingRows,
+  mobile,
   onSelectFolder,
   onSelectSubGroup,
   onSelectQuickView,
@@ -196,29 +209,50 @@ export function Library({
 
   // Search & sorting state.
   const [search, setSearch] = useState("");
-  const deferredSearch = useDeferredValue(search.trim().toLowerCase());
-  const remoteMatches = useWorkspaceMatches(data.user.id, deferredSearch, "library", data.compact);
-  const [searchGlobal, setSearchGlobal] = useState(false);
-  const [activeTag, setActiveTag] = useState<string | null>(null);
+  const [searchText, setSearchText] = useState("");
+  const [searchOpen, setSearchOpen] = useState(false);
+  const searchInput = useRef<HTMLInputElement>(null);
+  const searchToggle = useRef<HTMLButtonElement>(null);
+  const searchPanelId = useId();
+  const composing = useRef(false);
+  const deferredSearch = useDeferredValue(searchText.trim().toLowerCase());
+  const location = JSON.stringify([folderId, quickView]);
+  const [globalSearchLocation, setGlobalSearchLocation] = useState<string>();
+  const [tagFilter, setTagFilter] = useState<{ location: string; tag: string }>();
+  const searchGlobal = globalSearchLocation === location;
+  const activeTag = tagFilter?.location === location ? tagFilter.tag : null;
+  const setActiveTag = (tag: string | null) => setTagFilter(tag ? { location, tag } : undefined);
   const [sortBy, setSortBy] = useState<ItemSortKey>("name");
-  const [listLimit, setListLimit] = useState(WORKSPACE_PAGE_SIZE);
-  const loadingMore = useRef(false);
-  const listEnd = useRef<HTMLButtonElement>(null);
-  const awaitingIndex = Boolean(
-    !loading && preview && (deferredSearch || activeTag || sortBy !== "name"),
+  const recentIds = useMemo(
+    () => readRecentQuestionIds(data.user.id),
+    [data.user.id, data.questions, recentVersion, quickView],
   );
-  useEffect(() => {
-    if (awaitingIndex) void loadWorkspaceIndex();
-  }, [awaitingIndex, loadWorkspaceIndex]);
-  useEffect(() => {
-    setListLimit(WORKSPACE_PAGE_SIZE);
-  }, [folderId, subGroupId, quickView, deferredSearch, activeTag, sortBy, searchGlobal]);
+  const listEnd = useRef<HTMLButtonElement>(null);
+  const listingQuery: LibraryListQuery | null =
+    quickView !== "duplicates" && quickView !== "trash"
+      ? { folderId, groupId: subGroupId, quick: quickView, recentIds: quickView === "recent" ? recentIds : undefined, search: deferredSearch, tag: activeTag, global: searchGlobal, sort: sortBy }
+      : null;
+  const listing = useLibraryPages(data.user.id, listingQuery, listingActive && !loading, listingRevision, listingCache, onListingRows);
+  const page = listing.page;
+  const awaitingIndex = Boolean(
+    listingQuery && !page && !listing.error,
+  );
 
   // Reset folder-scoped toggles when changing location.
   useEffect(() => {
-    setSearchGlobal(false);
-    setActiveTag(null);
+    setGlobalSearchLocation(undefined);
+    setTagFilter(undefined);
   }, [folderId, quickView]);
+  useEffect(() => {
+    if (quickView === "duplicates" && preview) void loadWorkspaceIndex();
+  }, [quickView, preview, loadWorkspaceIndex]);
+  function toggleMobileSearch() {
+    if (searchOpen) setSearchOpen(false);
+    else {
+      flushSync(() => setSearchOpen(true));
+      searchInput.current?.focus({ preventScroll: true });
+    }
+  }
 
   // Multiselect state (supports mixed owned folders, owned items, and subscriptions).
   const [selectMode, setSelectMode] = useState(false);
@@ -284,10 +318,6 @@ export function Library({
   };
 
   // Counts for tree & quick views.
-  const recentIds = useMemo(
-    () => readRecentQuestionIds(data.user.id),
-    [data.user.id, data.questions, recentVersion, quickView],
-  );
   const duplicateClusters = useMemo(
     () => findExactDuplicateClusters(data.questions),
     [data.questions],
@@ -295,38 +325,42 @@ export function Library({
   const quickCounts = useMemo(() => {
     const activeQs = data.questions.filter((q) => !q.archived);
     const activeMap = new Set(activeQs.map((q) => q.id));
+    const summary = data.preview ? (data.libraryCounts ?? preview?.library) : undefined;
     return {
-      all: preview?.library.all ?? activeQs.length,
-      recent: preview ? recentIds.length : recentIds.filter((id) => activeMap.has(id)).length,
-      favorites: preview?.library.favorites ?? activeQs.filter((q) => q.favorite).length,
-      inbox: preview?.library.inbox ?? activeQs.filter((q) => q.isOwner && q.needsEditing).length,
-      duplicates: preview?.library.duplicates ?? duplicateClusters.length,
-      archived: preview?.library.archived ?? data.questions.filter((q) => q.archived).length,
+      all: summary?.all ?? activeQs.length,
+      recent: data.preview ? recentIds.length : recentIds.filter((id) => activeMap.has(id)).length,
+      favorites: summary?.favorites ?? activeQs.filter((q) => q.favorite).length,
+      inbox: summary?.inbox ?? activeQs.filter((q) => q.isOwner && q.needsEditing).length,
+      duplicates: summary?.duplicates ?? duplicateClusters.length,
+      archived: summary?.archived ?? data.questions.filter((q) => q.archived).length,
     };
-  }, [data.questions, recentIds, duplicateClusters.length, preview]);
+  }, [data.questions, data.preview, data.libraryCounts, recentIds, duplicateClusters.length, preview]);
 
   const questionScope = useMemo(
     () => folderQuestionScope(index, activeDeck?.id ?? null, subGroupId),
     [activeDeck, index, subGroupId],
   );
 
-  // Subtree review & cram counts for current folder.
   const folderPracticeStats = useMemo(() => {
-    if (quickView) return { sessionReady: 0, cramCount: 0, cramItems: [] as QuestionView[] };
-    if (preview) return { sessionReady: preview.library.sessionReady, cramCount: preview.library.cramCount, cramItems: [] as QuestionView[] };
-    const { queue, active } = buildReviewQueue(data.questions, {
-      dailyNewLimit: data.settings.dailyNewLimit,
-      newLearnedToday: data.stats.newLearnedToday,
-      ...questionScope,
-    });
-    return { sessionReady: queue.length, cramCount: active.length, cramItems: active };
+    if (quickView) return { sessionReady: 0, cramCount: 0 };
+    const counts = page?.practice ?? (folderId === null
+      ? {
+          active: data.preview
+            ? data.stats.reviewable ?? preview?.library.cramCount ?? 0
+            : data.questions.filter((q) => !q.archived && hasQuestionAnswer(q)).length,
+          due: data.stats.due,
+          new: data.stats.new,
+        }
+      : null);
+    const remainingNew = Math.max(0, data.settings.dailyNewLimit - data.stats.newLearnedToday);
+    return {
+      sessionReady: counts ? counts.due + Math.min(counts.new, remainingNew) : 0,
+      cramCount: counts?.active ?? 0,
+    };
   }, [
-    quickView,
-    data.questions,
-    data.settings.dailyNewLimit,
-    data.stats.newLearnedToday,
-    questionScope,
-    preview,
+    quickView, data.questions, data.preview, data.settings.dailyNewLimit,
+    data.stats.newLearnedToday, data.stats.reviewable, data.stats.due,
+    data.stats.new, folderId, page?.practice, preview,
   ]);
 
   // Current level child folders & placed subscriptions (when browsing owned folder or root).
@@ -359,8 +393,8 @@ export function Library({
       if (list) list.push(g);
       else children.set(pid, [g]);
     }
-    const directCounts = new Map<string, number>(preview?.library.groupDirectCounts);
-    if (!preview) for (const q of data.questions) {
+    const directCounts = new Map<string, number>(page?.groupDirectCounts);
+    if (!page && !preview) for (const q of data.questions) {
       if (q.archived || q.deckId !== activeDeck.id || !q.groupId) continue;
       if (byId.has(q.groupId)) {
         directCounts.set(q.groupId, (directCounts.get(q.groupId) ?? 0) + 1);
@@ -393,7 +427,7 @@ export function Library({
       cur = node.parentId && byId.has(node.parentId) ? node.parentId : null;
     }
     return { byId, children, breadcrumbs, counts };
-  }, [isSubscriptionView, activeDeck, subGroupId, data.questions, preview]);
+  }, [isSubscriptionView, activeDeck, subGroupId, data.questions, preview, page?.groupDirectCounts]);
 
   const currentSubChildGroups = useMemo(() => {
     if (!isSubscriptionView) return [];
@@ -402,142 +436,50 @@ export function Library({
     return subGroupTree.children.get(cur) ?? [];
   }, [isSubscriptionView, subGroupId, subGroupTree]);
 
-  // Compute displayed questions list according to mode:
-  // - Quick views: filter globally, always showing real folderPath
-  // - Search active: recursive subtree search (or global if searchGlobal=true)
-  // - Browse mode: direct current-level items only (or direct group items inside subscription)
   const { visibleQuestions, availableTags, isSearching } = useMemo(() => {
     const isSearch = Boolean(deferredSearch || activeTag);
     if (loading)
       return { visibleQuestions: [], availableTags: [], isSearching: isSearch };
-    const terms = deferredSearch.split(/\s+/).filter(Boolean);
-
-    let pool: QuestionView[];
-    if (quickView === "recent") {
-      const byId = new Map(
-        data.questions.filter((q) => !q.archived).map((q) => [q.id, q]),
-      );
-      pool = recentIds
-        .map((id) => byId.get(id))
-        .filter((q): q is QuestionView => Boolean(q));
-    } else if (quickView === "favorites") {
-      pool = data.questions.filter((q) => !q.archived && q.favorite);
-    } else if (quickView === "inbox") {
-      pool = data.questions.filter(
-        (q) => !q.archived && q.isOwner && q.needsEditing,
-      );
-    } else if (quickView === "archived") {
-      pool = data.questions.filter((q) => q.archived);
-    } else if (quickView === "duplicates" || quickView === "trash") {
-      pool = [];
-    } else if (isSearch) {
-      pool = data.questions.filter(
-        (q) => !q.archived && (searchGlobal || isInQuestionScope(q, questionScope)),
-      );
-    } else if (isSubscriptionView && activeDeck) {
-      const curGroup =
-        subGroupId && subGroupTree.byId.has(subGroupId) ? subGroupId : null;
-      pool = data.questions.filter(
-        (q) =>
-          !q.archived &&
-          q.deckId === activeDeck.id &&
-          (curGroup
-            ? q.groupId === curGroup
-            : !q.groupId || !subGroupTree.byId.has(q.groupId)),
-      );
-    } else {
-      // Direct items in current owned folder (or root).
-      pool = data.questions.filter(
-        (q) => !q.archived && q.isOwner && q.deckId === currentOwnedFolderId,
-      );
-    }
-
-    // Collect top tags from current scope before tag filter.
-    const tags = preview?.library.tags ?? libraryTags(pool);
-
-    let filtered = pool;
-    if (activeTag) {
-      filtered = filtered.filter((q) => q.tags.includes(activeTag));
-    }
-    if (terms.length) {
-      filtered = filtered.filter((q) => remoteMatches
-        ? remoteMatches.has(q.id)
-        : matchesQuestionSearch(q, terms, "library"));
-    }
-
-    const sorted =
-      quickView === "recent" && !isSearch
-        ? filtered
-        : sortQuestionsList(filtered, sortBy);
-
+    const known = new Map(data.questions.map((q) => [q.id, q]));
+    const rows = (page?.rows ?? []).flatMap((row) => {
+      const favorite = known.get(row.id)?.favorite ?? row.favorite;
+      if (quickView === "favorites" && !favorite) return [];
+      return favorite === row.favorite ? [row] : [{ ...row, favorite }];
+    });
     return {
-      visibleQuestions: sorted,
-      availableTags: tags,
+      visibleQuestions: rows,
+      availableTags: page?.tags ?? [],
       isSearching: isSearch,
     };
-  }, [
-    loading,
-    data.questions,
-    quickView,
-    recentIds,
-    deferredSearch,
-    remoteMatches,
-    activeTag,
-    searchGlobal,
-    questionScope,
-    isSubscriptionView,
-    activeDeck,
-    subGroupId,
-    subGroupTree.byId,
-    currentOwnedFolderId,
-    sortBy,
-    preview,
-  ]);
+  }, [loading, page, data.questions, quickView, deferredSearch, activeTag]);
 
-  const orderedQuestionIds = useMemo(
-    () => visibleQuestions.map((q) => q.id),
-    [visibleQuestions],
-  );
-  const hasMore =
-    !loading &&
-    !awaitingIndex &&
-    (preview?.library.total ?? visibleQuestions.length) > listLimit;
-  const showMore = useCallback(async () => {
-    if (loadingMore.current) return;
-    loadingMore.current = true;
-    try {
-      if (!preview || await expandWorkspaceList()) setListLimit((current) => current + WORKSPACE_PAGE_SIZE);
-    } finally {
-      loadingMore.current = false;
-    }
-  }, [preview, expandWorkspaceList]);
+  const hasMore = !loading && Boolean(page?.next);
+  const loadListing = listing.load;
+  const showMore = useCallback(() => void loadListing(true), [loadListing]);
   useEffect(() => {
     const button = listEnd.current;
-    if (!hasMore || !button || typeof IntersectionObserver === "undefined") return;
+    if (!hasMore || listing.loading || listing.error || !button || typeof IntersectionObserver === "undefined") return;
     const observer = new IntersectionObserver(([entry]) => {
       if (entry.isIntersecting) void showMore();
     }, { rootMargin: "160px" });
     observer.observe(button);
     return () => observer.disconnect();
-  }, [hasMore, listLimit, showMore]);
+  }, [hasMore, page?.next, listing.loading, listing.error, showMore]);
 
-  async function openListQuestion(question: QuestionView) {
-    if (!preview || preview.library.total <= orderedQuestionIds.length) {
-      onOpenQuestion(question, orderedQuestionIds);
-      return;
-    }
-    const workspace = await loadWorkspaceIndex();
-    if (!workspace) return;
-    const ordered = sortQuestionsList(libraryBrowseQuestions(workspace, preview), "name");
-    onOpenQuestion(question, ordered.map((item) => item.id));
+  function openListQuestion(question: QuestionView) {
+    if (listingQuery && page) {
+      onOpenQuestion(question, undefined, {
+        query: listingQuery,
+        listing: page.listing,
+        loaded: visibleQuestions.length === page.rows.length
+          ? { rows: visibleQuestions, total: page.total }
+          : undefined,
+      });
+    } else onOpenQuestion(question);
   }
 
   async function startFolderCram() {
     const label = subGroupTree.breadcrumbs.at(-1)?.title ?? activeDeck?.title ?? ROOT_FOLDER_LABEL;
-    if (!preview) {
-      onCram(folderPracticeStats.cramItems, label);
-      return;
-    }
     const workspace = await loadWorkspaceIndex();
     if (!workspace) return;
     const { active } = buildReviewQueue(workspace.questions, {
@@ -588,7 +530,9 @@ export function Library({
       }
 
       // Skip no-op items already located directly in targetFolderId.
-      const questionById = new Map(data.questions.map((q) => [q.id, q]));
+      const questionById = new Map(
+        [...data.questions, ...visibleQuestions].map((q) => [q.id, q]),
+      );
       const fIds = rawFolderIds.filter((fid) => {
         const f = index.byId.get(fid);
         return Boolean(f && f.isOwner && f.parentId !== targetFolderId);
@@ -739,7 +683,7 @@ export function Library({
         }
       }
     },
-    [index, data.questions, mutate, clearSelection, onOpenMoveDialog],
+    [index, data.questions, visibleQuestions, mutate, clearSelection, onOpenMoveDialog],
   );
 
   // Build drag payload when dragging a folder, question, or subscription.
@@ -844,6 +788,33 @@ export function Library({
     }
     return index.relativePathOf(q.deckId, activeDeck.id, q.groupId);
   }
+
+  const mobileMoreTrigger = <><MoreHorizontal size={16} /> 更多</>;
+  const mobileMoreClass = "button button-outline button-sm library-more-trigger";
+  const mobileActions = (
+    <>
+      {folderPracticeStats.cramCount > 0 && (
+        <button type="button" onClick={() => void startFolderCram()}>
+          <Flame size={14} /> 突击 ({folderPracticeStats.cramCount})
+        </button>
+      )}
+      {!isSubscriptionView && (
+        <>
+          {folderPracticeStats.sessionReady > 0 && (
+            <button type="button" onClick={() => onCreateQuestion(currentOwnedFolderId)}>
+              <FilePlus2 size={14} /> 新建资料
+            </button>
+          )}
+          <button type="button" onClick={() => onCreateFolder(currentOwnedFolderId)}>
+            <FolderPlus size={14} /> 新建文件夹
+          </button>
+          <button type="button" onClick={() => onImport(currentOwnedFolderId)}>
+            <Upload size={14} /> 导入
+          </button>
+        </>
+      )}
+    </>
+  );
 
   const showQuickPillsOnMobile = !quickView && folderId === null;
 
@@ -963,16 +934,20 @@ export function Library({
                         : ""}
                       {activeDeck.publishedVersion > 0 &&
                         activeDeck.visibility !== "private" &&
-                        ` · 已发布 v${activeDeck.publishedVersion}`}
+                        ` · ${activeDeck.releaseLabel || formatReleaseUpdatedBadge(activeDeck.publishedAt) || "已发布"}`}
                       {activeDeck.description
                         ? ` · ${activeDeck.description}`
                         : ""}
                     </>
                   ) : (
                     <>
-                      只读订阅 · 作者 {activeDeck.ownerName} · v
-                      {activeDeck.syncedVersion ?? activeDeck.seenVersion} · 共{" "}
-                      {activeDeck.count} 条资料
+                      只读订阅 · 作者 {activeDeck.ownerName}
+                      {activeDeck.releaseLabel
+                        ? ` · ${activeDeck.releaseLabel}`
+                        : activeDeck.publishedAt
+                          ? ` · ${formatReleaseUpdatedBadge(activeDeck.publishedAt)}`
+                          : ""}
+                      {" · "}共 {activeDeck.count} 条资料
                     </>
                   )}
                 </p>
@@ -991,7 +966,7 @@ export function Library({
                   {folderPracticeStats.sessionReady})
                 </Button>
               )}
-              {folderPracticeStats.cramCount > 0 && (
+              {!mobile && folderPracticeStats.cramCount > 0 && (
                 <Button
                   size="sm"
                   variant="outline"
@@ -1002,7 +977,12 @@ export function Library({
                 </Button>
               )}
 
-              {!isSubscriptionView && (
+              {mobile && !isSubscriptionView && folderPracticeStats.sessionReady === 0 && (
+                <Button size="sm" onClick={() => onCreateQuestion(currentOwnedFolderId)}>
+                  <FilePlus2 size={14} /> 新建资料
+                </Button>
+              )}
+              {!mobile && !isSubscriptionView && (
                 <>
                   <Button
                     size="sm"
@@ -1029,7 +1009,8 @@ export function Library({
               )}
 
               {activeDeck && activeDeck.isOwner && (
-                <ActionMenu label="当前文件夹操作">
+                <ActionMenu label="当前文件夹操作" triggerContent={mobile ? mobileMoreTrigger : undefined} triggerClassName={mobile ? mobileMoreClass : undefined}>
+                  {mobile && mobileActions}
                   <button
                     type="button"
                     onClick={() => onPublishFolder(activeDeck.id)}
@@ -1071,7 +1052,18 @@ export function Library({
                 </ActionMenu>
               )}
 
-              {!activeDeck && ownedCount > 0 && (
+              {!activeDeck && mobile && (
+                <ActionMenu label="更多资料操作" triggerContent={mobileMoreTrigger} triggerClassName={mobileMoreClass}>
+                  {mobileActions}
+                  {ownedCount > 0 && (
+                    <button type="button" onClick={onBatchPublish}>
+                      <Rss size={14} /> 批量发布
+                      {changedPublishCount > 0 && <span className="pill-badge is-accent">{changedPublishCount}</span>}
+                    </button>
+                  )}
+                </ActionMenu>
+              )}
+              {!activeDeck && !mobile && ownedCount > 0 && (
                 <Button size="sm" variant="ghost" onClick={onBatchPublish}>
                   <Rss size={14} />
                   批量发布
@@ -1084,7 +1076,8 @@ export function Library({
               )}
 
               {isSubscriptionView && activeDeck && (
-                <ActionMenu label="订阅资料操作">
+                <ActionMenu label="订阅资料操作" triggerContent={mobile ? mobileMoreTrigger : undefined} triggerClassName={mobile ? mobileMoreClass : undefined}>
+                  {mobile && mobileActions}
                   <button
                     type="button"
                     onClick={() =>
@@ -1115,11 +1108,18 @@ export function Library({
           <div className="sub-update-banner" role="status">
             <div>
               <strong>
-                作者发布了 v{activeDeck.pendingUpdate.toVersion} 更新
+                {activeDeck.pendingUpdate.toLabel
+                  ? `作者发布了「${activeDeck.pendingUpdate.toLabel}」更新`
+                  : `作者发布了内容更新${
+                      activeDeck.pendingUpdate.publishedAt
+                        ? `（${formatReleaseDate(activeDeck.pendingUpdate.publishedAt)}）`
+                        : ""
+                    }`}
               </strong>
               <span className="muted small">
-                {activeDeck.pendingUpdate.summary ||
-                  `+${activeDeck.pendingUpdate.added} 新增 · ~${activeDeck.pendingUpdate.updated} 修改 · -${activeDeck.pendingUpdate.removed} 移除`}
+                {activeDeck.pendingUpdate.summary
+                  ? `${formatDiffSummary(activeDeck.pendingUpdate)} · ${activeDeck.pendingUpdate.summary}`
+                  : formatDiffSummary(activeDeck.pendingUpdate)}
               </span>
             </div>
             <div className="sub-update-banner-actions">
@@ -1132,8 +1132,7 @@ export function Library({
                   )
                 }
               >
-                <Download size={14} /> 更新到 v
-                {activeDeck.pendingUpdate.toVersion}
+                <Download size={14} /> 立即更新
               </Button>
               <Button
                 size="sm"
@@ -1152,7 +1151,7 @@ export function Library({
         )}
 
         {/* Special quick views: Duplicates & Trash */}
-        {loading ? (
+        {loading || (quickView === "duplicates" && preview) ? (
           <div className="view-loading" role="status" aria-label="正在读取资料">
             <Loader2 className="spin" size={20} />
           </div>
@@ -1172,44 +1171,75 @@ export function Library({
           <>
             {/* Search, sort & multiselect toolbar */}
             <div className="library-toolbar">
-              <div className="library-search-box">
-                <Search size={15} />
-                <input
-                  type="search"
-                  aria-label="搜索题目"
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  placeholder={
-                    quickView
-                      ? `在「${QUICK_VIEW_TITLES[quickView]}」中搜索…`
-                      : searchGlobal || !activeDeck
-                        ? "在全部资料中搜索标题、标签、路径或正文…"
-                        : `在「${subGroupTree.breadcrumbs.at(-1)?.title ?? activeDeck.title}」及子文件夹中搜索…`
-                  }
-                />
-                {search && (
-                  <button
-                    type="button"
-                    className="icon-button"
-                    aria-label="清空搜索"
-                    onClick={() => setSearch("")}
-                  >
-                    <X size={14} />
-                  </button>
-                )}
-              </div>
-
-              {!quickView && activeDeck && isSearching && (
+              {mobile && (
                 <Button
+                  ref={searchToggle}
                   size="sm"
-                  variant={searchGlobal ? "secondary" : "outline"}
-                  onClick={() => setSearchGlobal((v) => !v)}
+                  variant={searchOpen || search ? "secondary" : "outline"}
+                  className="library-search-toggle"
+                  aria-expanded={searchOpen}
+                  aria-controls={searchPanelId}
+                  onClick={toggleMobileSearch}
                 >
-                  {searchGlobal
-                    ? `仅搜「${subGroupTree.breadcrumbs.at(-1)?.title ?? activeDeck.title}」`
-                    : "在全部资料中搜索"}
+                  <Search size={15} /> 搜索
                 </Button>
               )}
+              <div className="library-search-panel" id={searchPanelId} hidden={mobile && !searchOpen}>
+                <div className="library-search-box">
+                  <Search size={15} />
+                  <input
+                    ref={searchInput}
+                    type="search"
+                    aria-label="搜索题目"
+                    value={search}
+                    onChange={(e) => {
+                      setSearch(e.target.value);
+                      if (!composing.current) setSearchText(e.target.value);
+                    }}
+                    onCompositionStart={() => { composing.current = true; }}
+                    onCompositionEnd={(event) => {
+                      composing.current = false;
+                      setSearchText(event.currentTarget.value);
+                    }}
+                    onKeyDown={(event) => {
+                      if (mobile && event.key === "Escape" && !event.nativeEvent.isComposing) {
+                        event.preventDefault();
+                        setSearchOpen(false);
+                        searchToggle.current?.focus({ preventScroll: true });
+                      }
+                    }}
+                    placeholder={
+                      quickView
+                        ? `在「${QUICK_VIEW_TITLES[quickView]}」中搜索…`
+                        : searchGlobal || !activeDeck
+                          ? "在全部资料中搜索标题、标签、路径或正文…"
+                          : `在「${subGroupTree.breadcrumbs.at(-1)?.title ?? activeDeck.title}」及子文件夹中搜索…`
+                    }
+                  />
+                  {search && (
+                    <button
+                      type="button"
+                      className="icon-button"
+                      aria-label="清空搜索"
+                      onClick={() => { setSearch(""); setSearchText(""); }}
+                    >
+                      <X size={14} />
+                    </button>
+                  )}
+                </div>
+
+                {!quickView && activeDeck && isSearching && (
+                  <Button
+                    size="sm"
+                    variant={searchGlobal ? "secondary" : "outline"}
+                    onClick={() => setGlobalSearchLocation(searchGlobal ? undefined : location)}
+                  >
+                    {searchGlobal
+                      ? `仅搜「${subGroupTree.breadcrumbs.at(-1)?.title ?? activeDeck.title}」`
+                      : "在全部资料中搜索"}
+                  </Button>
+                )}
+              </div>
 
               <div className="library-toolbar-right">
                 <label className="library-sort-select" title="排序方式">
@@ -1229,15 +1259,20 @@ export function Library({
                   <Button
                     size="sm"
                     variant={selectMode ? "secondary" : "ghost"}
-                    onClick={async () => {
+                    onClick={() => {
                       if (selectMode) clearSelection();
-                      else if (!preview || await loadWorkspaceIndex()) setSelectMode(true);
+                      else setSelectMode(true);
                     }}
                   >
                     <CheckSquare size={14} /> {selectMode ? "完成多选" : "多选"}
                   </Button>
                 )}
               </div>
+              {mobile && !searchOpen && deferredSearch && (
+                <span className="library-search-summary" title={deferredSearch}>
+                  {searchGlobal ? "全部资料" : activeDeck?.title ?? "我的资料"} · {deferredSearch}
+                </span>
+              )}
             </div>
 
             {/* Tag filter pills */}
@@ -1450,8 +1485,8 @@ export function Library({
                                   : ""}
                                 {isPublished &&
                                   (folder.visibility === "public"
-                                    ? ` · 公开 v${folder.publishedVersion}`
-                                    : ` · 链接 v${folder.publishedVersion}`)}
+                                    ? ` · 公开${folder.releaseLabel ? ` · ${folder.releaseLabel}` : ""}`
+                                    : ` · 链接${folder.releaseLabel ? ` · ${folder.releaseLabel}` : ""}`)}
                                 {folder.publishStatus === "changes" &&
                                   " · 待更新"}
                               </small>
@@ -1659,10 +1694,15 @@ export function Library({
             {/* Question / Material items list */}
             <section className="library-items-section" aria-label="资料列表">
               {awaitingIndex ? (
-                <div className="view-loading" role="status">正在读取资料…</div>
+                <div className="view-loading" role="status" aria-label="正在读取资料">正在读取资料…</div>
+              ) : listing.error && !page ? (
+                <div className="view-loading library-list-error" role="status">
+                  <span>{listing.error}</span>
+                  <Button variant="outline" size="sm" onClick={() => void loadListing(false)}>重试读取资料</Button>
+                </div>
               ) : visibleQuestions.length > 0 ? (
                 <div className="library-item-list">
-                  {visibleQuestions.slice(0, listLimit).map((q) => {
+                  {visibleQuestions.map((q) => {
                     const checked = selectedQuestionIds.has(q.id);
                     const due = hasQuestionAnswer(q) && isQuestionDue(q);
                     const majorDue = isQuestionMajorRevisionDue(q);
@@ -1847,10 +1887,11 @@ export function Library({
                     );
                   })}
                   {hasMore && (
-                    <Button ref={listEnd} variant="ghost" onClick={() => void showMore()}>
-                      加载更多
+                    <Button ref={listEnd} variant="ghost" disabled={listing.loading} onClick={showMore}>
+                      {listing.loading ? "正在加载…" : "加载更多"}
                     </Button>
                   )}
+                  {listing.error && <p className="muted small" role="status">{listing.error}</p>}
                 </div>
               ) : (
                 // Empty state only if there are no child folders/subs either (or during search / quick view)

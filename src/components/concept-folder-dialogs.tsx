@@ -1,16 +1,13 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   Check,
-  Folder,
   FolderInput,
   FolderMinus,
   FolderPlus,
-  Home,
   Loader2,
-  Search,
   Trash2,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -33,6 +30,11 @@ import {
 import { CONCEPT_ROOT_LABEL, buildConceptFolderIndex } from "@/lib/concepts";
 import { MAX_FOLDER_DEPTH, validateFolderTitle } from "@/lib/folders";
 import { FolderColorSwatches, isImeComposing } from "./folder-dialogs";
+import {
+  FolderPickerPanel,
+  buildConceptFolderPickerItems,
+  createConceptFolderOption,
+} from "./folder-picker";
 import { Button } from "./ui/button";
 import { Dialog } from "./ui/dialog";
 
@@ -303,8 +305,9 @@ export function ConceptFolderMoveDialog({
 }) {
   const index = useMemo(() => buildConceptFolderIndex(folders), [folders]);
   const [targetId, setTargetId] = useState<string | null>(null);
-  const [search, setSearch] = useState("");
   const [busy, setBusy] = useState(false);
+  const [inlineBusy, setInlineBusy] = useState(false);
+  const cancelInlineRef = useRef<(() => boolean) | null>(null);
   const [folderConflicts, setFolderConflicts] = useState<
     FolderConflictItem[] | null
   >(null);
@@ -329,7 +332,6 @@ export function ConceptFolderMoveDialog({
   useEffect(() => {
     if (!selection) return;
     setTargetId(selection.initialTargetId ?? null);
-    setSearch("");
     setFolderConflicts(
       selection.initialFolderConflicts?.length
         ? selection.initialFolderConflicts
@@ -359,29 +361,22 @@ export function ConceptFolderMoveDialog({
     return map;
   }, [remainingFolderIds, index]);
 
-  const titleCounts = useMemo(() => {
-    const map = new Map<string, number>();
-    for (const item of index.flatList) {
-      const key = item.folder.title.trim().toLowerCase();
-      map.set(key, (map.get(key) ?? 0) + 1);
-    }
-    return map;
-  }, [index]);
+  const pickerItems = useMemo(
+    () => buildConceptFolderPickerItems(folders, { disabledReasons }),
+    [folders, disabledReasons],
+  );
 
-  const filteredFolders = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    if (!q) return index.flatList;
-    return index.flatList.filter(
-      (item) =>
-        item.folder.title.toLowerCase().includes(q) ||
-        item.path.toLowerCase().includes(q),
-    );
-  }, [index, search]);
+  const handleCreateFolder = useCallback(
+    (title: string, parentId: string | null) =>
+      createConceptFolderOption(mutate, title, parentId),
+    [mutate],
+  );
 
   if (!selection) return null;
 
   const totalItems = remainingFolderIds.length + remainingConceptIds.length;
   const targetPath = targetId ? index.pathOf(targetId) : CONCEPT_ROOT_LABEL;
+  const anyBusy = busy || inlineBusy;
 
   function handleClose() {
     if (hasPartialProgress) onDone?.(targetId);
@@ -443,7 +438,17 @@ export function ConceptFolderMoveDialog({
     <Dialog
       open
       onOpenChange={(v) => {
-        if (!v && !busy) handleClose();
+        if (!v && !anyBusy) handleClose();
+      }}
+      onKeyDown={(e) => {
+        if (
+          e.key === "Escape" &&
+          !e.nativeEvent.isComposing &&
+          cancelInlineRef.current?.()
+        ) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
       }}
       title="移动到文件夹"
       description={
@@ -454,90 +459,21 @@ export function ConceptFolderMoveDialog({
       className="folder-move-dialog"
     >
       <div className="dialog-form">
-        <div className="folder-move-search">
-          <Search size={15} />
-          <input
-            type="search"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="搜索目标文件夹名称或路径…"
-            aria-label="搜索目标文件夹"
-            disabled={busy}
-            autoFocus
-          />
-        </div>
-
-        <div
-          className="folder-move-list"
-          role="listbox"
-          aria-label="选择目标位置"
-        >
-          {!search.trim() && (
-            <button
-              type="button"
-              role="option"
-              aria-selected={targetId === null}
-              className={`folder-move-item ${targetId === null ? "is-selected" : ""}`}
-              disabled={busy}
-              onClick={() => {
-                setTargetId(null);
-                setFolderConflicts(null);
-              }}
-            >
-              <Home size={15} />
-              <span className="folder-move-title">{CONCEPT_ROOT_LABEL}</span>
-              <span className="folder-move-hint">根目录</span>
-              {targetId === null && (
-                <Check size={15} className="folder-move-check" />
-              )}
-            </button>
-          )}
-          {filteredFolders.map((item) => {
-            const disabledReason = disabledReasons.get(item.folder.id);
-            const selected = targetId === item.folder.id;
-            const hasDuplicateName =
-              (titleCounts.get(item.folder.title.trim().toLowerCase()) ?? 0) >
-              1;
-            const showFullPath = Boolean(search.trim()) || hasDuplicateName;
-            return (
-              <button
-                key={item.folder.id}
-                type="button"
-                role="option"
-                aria-selected={selected}
-                disabled={busy || Boolean(disabledReason)}
-                className={`folder-move-item color-${item.folder.color} ${selected ? "is-selected" : ""} ${disabledReason ? "is-disabled" : ""}`}
-                style={{
-                  paddingLeft: search.trim()
-                    ? "12px"
-                    : `${12 + (item.depth - 1) * 16}px`,
-                }}
-                onClick={() => {
-                  setTargetId(item.folder.id);
-                  setFolderConflicts(null);
-                }}
-              >
-                <Folder size={15} className="folder-tree-icon" />
-                <span className="folder-move-text">
-                  <span className="folder-move-title">{item.folder.title}</span>
-                  {showFullPath && (
-                    <span className="folder-move-path">{item.path}</span>
-                  )}
-                </span>
-                {disabledReason ? (
-                  <span className="folder-move-hint">{disabledReason}</span>
-                ) : selected ? (
-                  <Check size={15} className="folder-move-check" />
-                ) : null}
-              </button>
-            );
-          })}
-          {filteredFolders.length === 0 && (
-            <p className="muted small" style={{ padding: "12px" }}>
-              没有匹配的文件夹。
-            </p>
-          )}
-        </div>
+        <FolderPickerPanel
+          items={pickerItems}
+          value={targetId}
+          onChange={(id) => {
+            setTargetId(id);
+            setFolderConflicts(null);
+          }}
+          rootLabel={CONCEPT_ROOT_LABEL}
+          currentDepth={targetId ? index.depthOf(targetId) : 0}
+          disabled={busy}
+          autoFocusSearch
+          onCreateFolder={handleCreateFolder}
+          onBusyChange={setInlineBusy}
+          cancelInlineRef={cancelInlineRef}
+        />
 
         {folderConflicts && (
           <div className="conflict-box" role="alert">
@@ -586,13 +522,13 @@ export function ConceptFolderMoveDialog({
         <span className="muted small" style={{ marginRight: "auto" }}>
           目标：{targetPath}
         </span>
-        <Button variant="ghost" disabled={busy} onClick={handleClose}>
+        <Button variant="ghost" disabled={anyBusy} onClick={handleClose}>
           取消
         </Button>
         {!folderConflicts && (
           <Button
             disabled={
-              busy || Boolean(targetId && disabledReasons.has(targetId))
+              anyBusy || Boolean(targetId && disabledReasons.has(targetId))
             }
             onClick={() => void executeMove("abort")}
           >

@@ -260,9 +260,10 @@ export async function accessibleQuestion(
   userId: string,
   questionId: string,
   reader?: Pick<Database, "select">,
+  { lockOwned = false }: { lockOwned?: boolean } = {},
 ): Promise<PublishedQuestion & { isOwner: boolean; releaseVersion?: number }> {
   const db = reader ?? (await getDb());
-  const [row] = await db
+  const selectQuestion = db
     .select({
       ...ownedQuestionFields(false),
       ownerId: questions.ownerId,
@@ -273,9 +274,17 @@ export async function accessibleQuestion(
         then ${questionMarkdownFields.answer} else to_json(''::text) end`,
     })
     .from(questions)
-    .where(eq(questions.id, questionId));
-  if (!row) throw new AppError(404, "题目不存在或无权访问。");
-  if (row.ownerId === userId) {
+    .where(
+      and(
+        eq(questions.id, questionId),
+        lockOwned ? eq(questions.ownerId, userId) : undefined,
+      ),
+    );
+  const [row] = await (lockOwned
+    ? selectQuestion.for("no key update")
+    : selectQuestion);
+  if (!row && !lockOwned) throw new AppError(404, "题目不存在或无权访问。");
+  if (row?.ownerId === userId) {
     if (row.deletedAt || row.purgedAt)
       throw new AppError(404, "题目已删除或不可访问。");
     return { ...publishedQuestion(row), isOwner: true };
@@ -434,7 +443,7 @@ export function formatSubGroupPath(
     : rootTitle;
 }
 
-function studyStateFields(compact: boolean) {
+export function studyStateFields(compact: boolean) {
   return {
     questionId: studyCards.questionId,
     favorite: studyCards.favorite,
@@ -468,7 +477,7 @@ type StudyState = Omit<
   annotationCount: number | null;
 };
 
-function questionStudyState(state: StudyState | undefined, compact: boolean) {
+export function questionStudyState(state: StudyState | undefined, compact: boolean) {
   return {
     note: state?.note ?? "",
     noteVersion: state?.noteVersion ?? 0,
@@ -530,7 +539,7 @@ async function readBatch<const T extends readonly unknown[]>(
   return rows as { -readonly [K in keyof T]: Awaited<T[K]> };
 }
 
-function ownedQuestionFields(compact: boolean) {
+export function ownedQuestionFields(compact: boolean) {
   return {
     id: questions.id,
     deckId: questions.deckId,
@@ -1171,6 +1180,8 @@ export async function getWorkspace(
       due: metrics.due,
       newCount: metrics.newCount,
       updatedAt: deck.updatedAt.toISOString(),
+      releaseLabel: latestRel?.label ?? "",
+      publishedAt: latestRel?.createdAt ? latestRel.createdAt.toISOString() : null,
       releaseSummary: latestRel?.summary ?? "",
       sourceDeleted: false,
     });
@@ -1260,6 +1271,8 @@ export async function getWorkspace(
       due: metrics.due,
       newCount: metrics.newCount,
       updatedAt: item.deck.updatedAt.toISOString(),
+      releaseLabel: pinned.label ?? "",
+      publishedAt: releaseTime,
       releaseSummary: pinned.summary,
       sourceDeleted: !!item.deck.deletedAt,
     });
@@ -1330,6 +1343,7 @@ export async function getWorkspace(
     recomputeConceptFolderState(rawConceptFolders, rawConcepts);
 
   const active = questionViews.filter((q) => !q.archived);
+  const reviewable = active.filter(hasQuestionAnswer);
   const titles = new Map(questionViews.map((q) => [q.id, q.title]));
   const overview = reviewOverview(
     reviewDailyRows,
@@ -1351,10 +1365,10 @@ export async function getWorkspace(
     recentReviews: overview.recentReviews,
     stats: {
       ...overview.stats,
-      due: active.filter((q) => hasQuestionAnswer(q) && isQuestionDue(q, now))
-        .length,
-      new: active.filter((q) => hasQuestionAnswer(q) && !q.fsrs).length,
+      due: reviewable.filter((q) => isQuestionDue(q, now)).length,
+      new: reviewable.filter((q) => !q.fsrs).length,
       total: active.length,
+      reviewable: reviewable.length,
     },
     settings: {
       hasKey: !!keyRows[0],

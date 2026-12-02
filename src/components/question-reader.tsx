@@ -44,6 +44,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import type { DuplicateHit, QuestionView, Workspace } from "@/lib/types";
+import type { ReadingOutlineItem } from "@/lib/library-pages";
 import { api } from "@/lib/client";
 import type { NoteUpdated } from "@/lib/drafts";
 import { MAX_REVIEW_ANSWER_LENGTH } from "@/lib/review-queue";
@@ -195,6 +196,8 @@ export function QuestionReader({
   reviewRevealed = false,
   onRevealedChange,
   readingList,
+  onLoadReadingOutline,
+  readingOutlinePending,
   onJumpQuestion,
   onOpenFolder,
   onOpenConcept,
@@ -233,8 +236,10 @@ export function QuestionReader({
   onBeforeOpenAnnotations?: () => void;
   reviewRevealed?: boolean;
   onRevealedChange?: (revealed: boolean) => void;
-  readingList?: QuestionView[];
-  onJumpQuestion?: (q: QuestionView) => void;
+  readingList?: ReadingOutlineItem[];
+  onLoadReadingOutline?: () => void;
+  readingOutlinePending?: boolean;
+  onJumpQuestion?: (q: ReadingOutlineItem) => void;
   onOpenFolder?: (folderId: string | null) => void;
   onOpenConcept?: (conceptId: string) => void;
 }) {
@@ -613,7 +618,7 @@ export function QuestionReader({
       key: string;
       rawKey: string;
       label: string | null;
-      items: { question: QuestionView; globalIndex: number }[];
+      items: { question: ReadingOutlineItem; globalIndex: number }[];
     }[] = [];
     for (let i = 0; i < readingList.length; i++) {
       const item = readingList[i];
@@ -1216,7 +1221,7 @@ export function QuestionReader({
     !review &&
       prevNext &&
       prevNext.total > 1 &&
-      outlineSections.length > 0 &&
+      (outlineSections.length > 0 || onLoadReadingOutline) &&
       onJumpQuestion,
   );
   const desktopOutlineOpen = Boolean(
@@ -2025,7 +2030,7 @@ export function QuestionReader({
                 >
                   <ChevronLeft size={16} />
                 </button>
-                {outlineSections.length > 0 && onJumpQuestion ? (
+                {hasOutline ? (
                   <button
                     type="button"
                     className={`reader-outline-trigger ${outlineOpen ? "is-open" : ""}`}
@@ -2033,7 +2038,10 @@ export function QuestionReader({
                     aria-haspopup="dialog"
                     aria-label="展开阅读目录"
                     title={`第 ${prevNext.index + 1}/${prevNext.total} 题（点击跳转）`}
-                    onClick={() => setOutlineOpen((open) => !open)}
+                    onClick={() => {
+                      if (!outlineOpen) onLoadReadingOutline?.();
+                      setOutlineOpen(!outlineOpen);
+                    }}
                   >
                     <List size={12} aria-hidden="true" />
                     <span>
@@ -2076,6 +2084,9 @@ export function QuestionReader({
                       <span>共 {prevNext.total} 题</span>
                     </div>
                     <div className="reader-outline-list">
+                      {!readingList && (readingOutlinePending
+                        ? <p className="muted" role="status">正在读取目录…</p>
+                        : <button className="text-button" onClick={onLoadReadingOutline}>重试读取目录</button>)}
                       {outlineSections.map((sec) => (
                         <div className="reader-outline-section" key={sec.key}>
                           {sec.label && (
@@ -2848,6 +2859,9 @@ export function QuestionReader({
               </button>
             </div>
             <div className="reader-outline-list">
+              {!readingList && (readingOutlinePending
+                ? <p className="muted" role="status">正在读取目录…</p>
+                : <button className="text-button" onClick={onLoadReadingOutline}>重试读取目录</button>)}
               {outlineSections.map((sec) => (
                 <div className="reader-outline-section" key={sec.key}>
                   {sec.label && (

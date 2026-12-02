@@ -34,6 +34,7 @@ import {
   importConceptsFromAnnotations,
 } from "@/lib/client";
 import type { Mutate } from "./dialogs";
+import { ConceptFolderPickerField } from "./folder-picker";
 import { QuestionNotePanel } from "./question-note-panel";
 import { Button } from "./ui/button";
 
@@ -596,29 +597,18 @@ export function QuestionAnnotationsPanel({
                               matchedConcept ? " is-single" : ""
                             }`}
                           >
-                            <select
-                              className="annotation-concept-select"
-                              aria-label="概念文件夹"
-                              value={conceptFolderId ?? ""}
+                            <ConceptFolderPickerField
+                              compact
+                              className="annotation-concept-select-wrap"
+                              ariaLabel="概念文件夹"
+                              popoverLabel="选择概念文件夹"
+                              folders={conceptFolders}
+                              mutate={mutate}
+                              value={conceptFolderId}
+                              onChange={setConceptFolderId}
+                              rootLabel={`${CONCEPT_ROOT_LABEL}（根目录）`}
                               disabled={savingNew}
-                              onChange={(event) =>
-                                setConceptFolderId(event.target.value || null)
-                              }
-                            >
-                              <option value="">
-                                {CONCEPT_ROOT_LABEL}（根目录）
-                              </option>
-                              {folderIndex.flatList.map((item) => (
-                                <option
-                                  key={item.folder.id}
-                                  value={item.folder.id}
-                                >
-                                  {item.depth > 0
-                                    ? `${"\u3000".repeat(item.depth)}${item.path}`
-                                    : item.path}
-                                </option>
-                              ))}
-                            </select>
+                            />
                             {!matchedConcept && (
                               <input
                                 type="text"

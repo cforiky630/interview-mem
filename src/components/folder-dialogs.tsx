@@ -596,7 +596,9 @@ export function DissolveFolderDialog({
         </p>
         {folder.publishedVersion > 0 && folder.visibility !== "private" && (
           <p className="muted small">
-            注：该文件夹已发布过（v{folder.publishedVersion}），解散后不再对外公开，已有订阅者的已同步快照和进度不受影响。
+            注：该文件夹已公开发布
+            {folder.releaseLabel ? `（${folder.releaseLabel}）` : ""}
+            ，解散后不再对外公开，已有订阅者的已同步快照和进度不受影响。
           </p>
         )}
         {conflicts && (

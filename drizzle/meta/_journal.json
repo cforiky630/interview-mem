@@ -169,6 +169,20 @@
       "when": 1796015840000,
       "tag": "0023_workspace_favorite_changes",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1796015900000,
+      "tag": "0024_review_day_batch_triggers",
+      "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1796015960000,
+      "tag": "0025_deck_release_label",
+      "breakpoints": true
     }
   ]
 }

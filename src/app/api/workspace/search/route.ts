@@ -70,7 +70,7 @@ export const GET = route(async (request, user) => {
             .map((question) => question.id),
         };
       }
-      const questions = await readSearchQuestions(tx, user.id, mode);
+      const questions = await readSearchQuestions(tx, user.id, mode, q);
       if (mode === "link") return { ids: linkedQuestionIds(questions, q) };
       if (mode === "global") {
         const snapshot =

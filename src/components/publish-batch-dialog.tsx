@@ -15,7 +15,10 @@ import type { Workspace } from "@/lib/types";
 import { batchPublishDecks } from "@/lib/client";
 import {
   formatDiffSummary,
+  formatReleaseDate,
   MAX_BATCH_PUBLISH_DECKS,
+  MAX_RELEASE_LABEL_LENGTH,
+  normalizeReleaseLabel,
 } from "@/lib/subscriptions";
 import { buildFolderIndex } from "@/lib/folders";
 import type { Mutate } from "./dialogs";
@@ -60,6 +63,7 @@ export function PublishBatchDialog({
   const [filter, setFilter] = useState<FilterTab>("all");
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [visibility, setVisibility] = useState<"public" | "unlisted">("public");
+  const [defaultLabel, setDefaultLabel] = useState("");
   const [defaultSummary, setDefaultSummary] = useState("");
   const [perDeckSummary, setPerDeckSummary] = useState<Record<string, string>>(
     {},
@@ -90,6 +94,7 @@ export function PublishBatchDialog({
         : unpublishedDecks.filter(isEligible).map((d) => d.id);
     setSelectedIds(defaultPick.slice(0, MAX_BATCH_PUBLISH_DECKS));
     setVisibility("public");
+    setDefaultLabel("");
     setDefaultSummary("");
     setPerDeckSummary({});
     setResultInfo(null);
@@ -165,6 +170,7 @@ export function PublishBatchDialog({
       const res = await batchPublishDecks(mutate, {
         items,
         defaultVisibility: visibility,
+        defaultLabel: normalizeReleaseLabel(defaultLabel),
         defaultSummary: defaultSummary.trim(),
         skipUnchanged: false,
       });
@@ -343,6 +349,16 @@ export function PublishBatchDialog({
                 </div>
               </div>
               <label className="field">
+                统一版本标签（可选）
+                <input
+                  value={defaultLabel}
+                  onChange={(e) => setDefaultLabel(e.target.value)}
+                  maxLength={MAX_RELEASE_LABEL_LENGTH}
+                  disabled={busy}
+                  placeholder="例如：2026 春招版、v2.0（留空则按更新时间展示）"
+                />
+              </label>
+              <label className="field">
                 统一更新说明（可选）
                 <input
                   value={defaultSummary}
@@ -367,8 +383,7 @@ export function PublishBatchDialog({
                     </span>
                   ) : d.publishStatus === "changes" && d.unpublishedDiff ? (
                     <span className="deck-status-pill is-changes">
-                      v{d.publishedVersion} → v{d.publishedVersion + 1} ·{" "}
-                      {formatDiffSummary(d.unpublishedDiff)}
+                      待更新 · {formatDiffSummary(d.unpublishedDiff)}
                     </span>
                   ) : d.publishedVersion === 0 ? (
                     <span className="deck-status-pill is-unpublished">
@@ -376,11 +391,16 @@ export function PublishBatchDialog({
                     </span>
                   ) : d.visibility === "private" ? (
                     <span className="deck-status-pill is-unpublished">
-                      私密 v{d.publishedVersion}
+                      私密{d.releaseLabel ? ` · ${d.releaseLabel}` : ""}
                     </span>
                   ) : (
                     <span className="deck-status-pill">
-                      已同步 v{d.publishedVersion}
+                      已同步
+                      {d.releaseLabel
+                        ? ` · ${d.releaseLabel}`
+                        : d.publishedAt
+                          ? ` · ${formatReleaseDate(d.publishedAt)}`
+                          : ""}
                     </span>
                   );
                   return (

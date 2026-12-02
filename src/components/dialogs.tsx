@@ -1,10 +1,12 @@
 "use client";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   Check,
   Copy,
   FolderTree as FolderTreeIcon,
+  Globe,
   Info,
+  Link2,
   Loader2,
   Lock,
   Plus,
@@ -20,9 +22,14 @@ import {
 import { normalizeTagValue } from "@/lib/markdown-source";
 import { buildFolderIndex, ROOT_FOLDER_LABEL } from "@/lib/folders";
 import { LIBRARY_INBOX_LABEL } from "@/lib/navigation";
+import {
+  formatReleaseUpdatedBadge,
+  MAX_RELEASE_LABEL_LENGTH,
+  normalizeReleaseLabel,
+} from "@/lib/subscriptions";
 import { Button } from "./ui/button";
 import { Dialog } from "./ui/dialog";
-import { FolderSelectOptions } from "./folder-select-options";
+import { DeckFolderPickerField } from "./folder-picker";
 import { isImeComposing } from "./folder-dialogs";
 
 export type Mutate = WorkspaceMutate;
@@ -69,6 +76,7 @@ export function CreateQuestionDialog({
   onClose: () => void;
   onCreated: (id: string) => void;
 }) {
+  const folderFieldId = useId();
   const [title, setTitle] = useState("");
   const [deckId, setDeckId] = useState("");
   const [tagsInput, setTagsInput] = useState("");
@@ -80,13 +88,16 @@ export function CreateQuestionDialog({
     [data.decks],
   );
 
+  const wasOpenRef = useRef(false);
   useEffect(() => {
-    if (!open) return;
-    const preferredDeck =
-      defaultDeckId && ownedDecks.some((d) => d.id === defaultDeckId)
-        ? defaultDeckId
-        : "";
-    setDeckId(preferredDeck);
+    if (open && !wasOpenRef.current) {
+      const preferredDeck =
+        defaultDeckId && ownedDecks.some((d) => d.id === defaultDeckId)
+          ? defaultDeckId
+          : "";
+      setDeckId(preferredDeck);
+    }
+    wasOpenRef.current = open;
   }, [open, defaultDeckId, ownedDecks]);
 
   const parsedTags = [
@@ -156,21 +167,19 @@ export function CreateQuestionDialog({
             autoFocus
           />
         </label>
-        <label className="field">
-          存放文件夹
-          <select
-            aria-label="存放文件夹"
-            value={deckId}
+        <div className="field">
+          <label htmlFor={folderFieldId}>存放文件夹</label>
+          <DeckFolderPickerField
+            id={folderFieldId}
+            ariaLabel="存放文件夹"
+            decks={data.decks}
+            mutate={mutate}
+            value={deckId || null}
+            onChange={(id) => setDeckId(id ?? "")}
+            rootLabel={ROOT_FOLDER_LABEL}
             disabled={busy}
-            onChange={(e) => setDeckId(e.target.value)}
-          >
-            <FolderSelectOptions
-              decks={data.decks}
-              includeRoot
-              rootLabel={ROOT_FOLDER_LABEL}
-            />
-          </select>
-        </label>
+          />
+        </div>
         <label className="field">
           标签（逗号分隔，最多 12 个）
           <input
@@ -231,6 +240,7 @@ export function PublishDialog({
   mutate: Mutate;
 }) {
   const [visibility, setVisibility] = useState<"public" | "unlisted">("public");
+  const [label, setLabel] = useState("");
   const [summary, setSummary] = useState("");
   const [syncRelated, setSyncRelated] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -266,6 +276,7 @@ export function PublishDialog({
   useEffect(() => {
     if (deck) {
       setVisibility(deck.visibility === "unlisted" ? "unlisted" : "public");
+      setLabel("");
       setSummary("");
       setSyncRelated(false);
       setLink("");
@@ -276,13 +287,14 @@ export function PublishDialog({
     if (!deck) return;
     setBusy(true);
     try {
-      let version = deck.publishedVersion + 1;
+      const cleanLabel = normalizeReleaseLabel(label);
       if (syncRelated && scopePreview?.syncableRelated.length) {
         const items = [
           {
             deckId: deck.id,
             expectedVersion: deck.publishedVersion,
             visibility,
+            label: cleanLabel,
             summary,
             skipUnchanged: false,
           },
@@ -311,8 +323,6 @@ export function PublishDialog({
               skipped: boolean;
             }[])
           : [];
-        const primaryResult = results.find((r) => r.deckId === deck.id);
-        if (primaryResult) version = primaryResult.version;
         const relatedUpdated = results.length
           ? results.filter((r) => r.deckId !== deck.id && !r.skipped).length
           : Math.max(0, Number(res.publishedCount ?? 1) - 1);
@@ -321,8 +331,8 @@ export function PublishDialog({
         setLink(share.href);
         toast.success(
           relatedUpdated > 0
-            ? `已发布本文件夹 v${version} 并同步更新 ${relatedUpdated} 个关联发布。`
-            : `已发布 v${version}，关联文件夹均已是最新状态。`,
+            ? `已发布本文件夹${cleanLabel ? `（${cleanLabel}）` : ""}并同步更新 ${relatedUpdated} 个关联发布。`
+            : `已发布${cleanLabel ? `「${cleanLabel}」` : ""}，关联文件夹均已是最新状态。`,
         );
       } else {
         const result = await mutate("/api/decks", {
@@ -330,14 +340,16 @@ export function PublishDialog({
           deckId: deck.id,
           expectedVersion: deck.publishedVersion,
           visibility,
+          label: cleanLabel,
           summary,
         });
         if (!result) return;
         const share = new URL("/", window.location.origin);
         share.searchParams.set("subscribe", deck.id);
         setLink(share.href);
-        version = Number(result.version ?? version);
-        toast.success(`已发布 v${version}，订阅者打开资料库时将收到更新提示。`);
+        toast.success(
+          `已发布${cleanLabel ? `「${cleanLabel}」` : ""}，订阅者打开资料库时将收到更新提示。`,
+        );
       }
     } finally {
       setBusy(false);
@@ -484,29 +496,69 @@ export function PublishDialog({
               </>
             ) : deck.visibility === "private" ? (
               <span className="muted small">
-                当前为私密状态（上次发布 v{deck.publishedVersion}
+                当前为私密状态（上次发布：
+                {deck.releaseLabel ||
+                  formatReleaseUpdatedBadge(deck.publishedAt) ||
+                  "已保存快照"}
                 ），发布后将重新对外可见。
               </span>
             ) : (
               <span className="muted small">
-                当前内容与已发布 v{deck.publishedVersion} 一致
+                当前内容与最新发布一致
+                {deck.releaseLabel
+                  ? `（${deck.releaseLabel}）`
+                  : deck.publishedAt
+                    ? `（${formatReleaseUpdatedBadge(deck.publishedAt)}）`
+                    : ""}
               </span>
             )}
           </div>
         )}
 
-        <label className="field">
-          谁可以找到这个文件夹
-          <select
-            value={visibility}
-            disabled={busy}
-            onChange={(e) =>
-              setVisibility(e.target.value as "public" | "unlisted")
-            }
+        <div className="field">
+          <span>谁可以找到这个文件夹</span>
+          <div
+            className="group-view-toggle publish-visibility-toggle"
+            role="group"
+            aria-label="可见范围"
           >
-            <option value="public">公开 · 显示在发现页中</option>
-            <option value="unlisted">通过链接访问 · 不显示在发现页</option>
-          </select>
+            <button
+              type="button"
+              className={visibility === "public" ? "is-active" : ""}
+              aria-pressed={visibility === "public"}
+              disabled={busy}
+              onClick={() => setVisibility("public")}
+            >
+              <Globe size={13} />
+              <span>公开到发现</span>
+            </button>
+            <button
+              type="button"
+              className={visibility === "unlisted" ? "is-active" : ""}
+              aria-pressed={visibility === "unlisted"}
+              disabled={busy}
+              onClick={() => setVisibility("unlisted")}
+            >
+              <Link2 size={13} />
+              <span>仅链接可订阅</span>
+            </button>
+          </div>
+        </div>
+        <label className="field">
+          版本标签（可选）
+          <input
+            value={label}
+            disabled={busy}
+            onChange={(e) => setLabel(e.target.value)}
+            maxLength={MAX_RELEASE_LABEL_LENGTH}
+            placeholder="例如：2026 春招版、v2.0（留空则按更新时间展示）"
+          />
+          {deck && deck.publishedVersion > 0 && (
+            <small>
+              仅在阶段性定稿或大改版时填写；日常微调留空即可。
+              {deck.releaseLabel ? ` 上次标签：${deck.releaseLabel}` : ""}
+            </small>
+          )}
         </label>
         <label className="field">
           这次更新了什么？

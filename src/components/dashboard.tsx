@@ -510,7 +510,18 @@ export function Dashboard({
                         {deck.due
                           ? `${deck.due} 题待复习`
                           : deck.pendingUpdate
-                            ? `v${deck.pendingUpdate.toVersion} 可更新`
+                            ? deck.pendingUpdate.toLabel
+                              ? `${deck.pendingUpdate.toLabel} 可更新`
+                              : deck.pendingUpdate.added +
+                                    deck.pendingUpdate.updated +
+                                    deck.pendingUpdate.removed >
+                                  0
+                                ? `有 ${
+                                    deck.pendingUpdate.added +
+                                    deck.pendingUpdate.updated +
+                                    deck.pendingUpdate.removed
+                                  } 处更新`
+                                : "有内容更新"
                             : deck.newCount
                               ? `${deck.newCount} 道新题`
                               : (() => {

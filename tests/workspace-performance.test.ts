@@ -48,9 +48,11 @@ const previewImport = await import("../src/app/api/import/preview/route");
 const commitImport = await import("../src/app/api/import/commit/route");
 const db = await getDb();
 const statements: string[] = [];
+const statementParams: unknown[][] = [];
 const logger = {
-  logQuery(query: string) {
+  logQuery(query: string, params: unknown[]) {
     statements.push(query);
+    statementParams.push(params);
   },
 };
 const session = (
@@ -1158,3 +1160,120 @@ test(
     assert.equal(result.cards?.[0].favorite, true);
   },
 );
+
+test("batchPublish with skipUnchanged reads answers only for changed folders", async () => {
+  const owner = await account();
+  await snapshot(owner);
+  const deckA = randomUUID();
+  const deckB = randomUUID();
+  await db.insert(schema.decks).values([
+    { id: deckA, ownerId: owner.id, title: "Changed Deck" },
+    { id: deckB, ownerId: owner.id, title: "Unchanged Deck" },
+  ]);
+  const qA = randomUUID();
+  const qB = randomUUID();
+  await db.insert(schema.questions).values([
+    {
+      id: qA,
+      ownerId: owner.id,
+      deckId: deckA,
+      title: "Question A",
+      answer: "Answer A",
+      contentHash: contentHash("Question A", "Answer A"),
+    },
+    {
+      id: qB,
+      ownerId: owner.id,
+      deckId: deckB,
+      title: "Question B",
+      answer: "Answer B",
+      contentHash: contentHash("Question B", "Answer B"),
+    },
+  ]);
+
+  const init = await decks.POST(
+    request(
+      "/api/decks",
+      owner,
+      {
+        action: "batchPublish",
+        items: [
+          { deckId: deckA, expectedVersion: 0 },
+          { deckId: deckB, expectedVersion: 0 },
+        ],
+        defaultVisibility: "public",
+      },
+      syncHeaders,
+    ),
+  );
+  assert.equal(init.status, 200, await init.clone().text());
+
+  // All unchanged -> 0 answer queries, 0 release inserts.
+  statements.length = 0;
+  statementParams.length = 0;
+  const noop = await decks.POST(
+    request(
+      "/api/decks",
+      owner,
+      {
+        action: "batchPublish",
+        items: [
+          { deckId: deckA, expectedVersion: 1 },
+          { deckId: deckB, expectedVersion: 1 },
+        ],
+        defaultVisibility: "public",
+        skipUnchanged: true,
+      },
+      syncHeaders,
+    ),
+  );
+  assert.equal(noop.status, 200);
+  assert.equal((await noop.json()).publishedCount, 0);
+  assert.equal(
+    statements.filter(
+      (sql) => sql.includes('from "questions"') && sql.includes('"answer"'),
+    ).length,
+    0,
+  );
+  assert.equal(
+    statements.filter((sql) => sql.includes('insert into "deck_releases"'))
+      .length,
+    0,
+  );
+
+  // Modify only deckA -> answer read is scoped strictly to qA (never qB).
+  await db
+    .update(schema.questions)
+    .set({ title: "Question A v2", revision: 2, updatedAt: new Date() })
+    .where(eq(schema.questions.id, qA));
+  statements.length = 0;
+  statementParams.length = 0;
+  const partial = await decks.POST(
+    request(
+      "/api/decks",
+      owner,
+      {
+        action: "batchPublish",
+        items: [
+          { deckId: deckA, expectedVersion: 1 },
+          { deckId: deckB, expectedVersion: 1 },
+        ],
+        defaultVisibility: "public",
+        skipUnchanged: true,
+      },
+      syncHeaders,
+    ),
+  );
+  assert.equal(partial.status, 200);
+  const partialJson = await partial.json();
+  assert.equal(partialJson.publishedCount, 1);
+  assert.equal(partialJson.skippedCount, 1);
+  const answerReads = statements
+    .map((sql, i) => ({ sql, params: statementParams[i] }))
+    .filter(
+      ({ sql }) => sql.includes('from "questions"') && sql.includes('"answer"'),
+    );
+  assert.equal(answerReads.length, 1);
+  assert.ok(answerReads[0].params.includes(qA));
+  assert.ok(!answerReads[0].params.includes(qB));
+});

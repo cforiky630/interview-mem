@@ -1,0 +1,1 @@
+ALTER TABLE "deck_releases" ADD COLUMN IF NOT EXISTS "label" text DEFAULT '' NOT NULL;

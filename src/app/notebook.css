@@ -5012,6 +5012,10 @@ html[data-input="touch"] .inline-title-trigger {
   box-shadow: var(--shadow-selected);
 }
 
+.publish-visibility-toggle {
+  align-self: flex-start;
+}
+
 .group-category-bar {
   display: flex;
   flex-wrap: wrap;
@@ -7969,6 +7973,22 @@ html[data-input="touch"] .inline-title-trigger {
       padding: 5px 8px 5px 9px;
     }
   }
+}
+
+.concept-popover-select-wrap,
+.annotation-concept-select-wrap {
+  width: 100%;
+  min-width: 0;
+}
+
+.concept-popover-select-wrap .folder-picker-trigger.is-compact {
+  min-height: 35px;
+  font-size: 0.82rem;
+}
+
+.annotation-concept-select-wrap .folder-picker-trigger.is-compact {
+  min-height: 31px;
+  font-size: 0.78rem;
 }
 
 .annotation-concept-input:focus {

@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowRight,
@@ -34,7 +34,7 @@ import type { ProofreadItemResult } from "@/lib/ai-proofread";
 import type { ImportMethod, ImportPreview } from "@/lib/import-preview";
 import type { QuestionView, Workspace } from "@/lib/types";
 import type { Mutate } from "./dialogs";
-import { FolderSelectOptions } from "./folder-select-options";
+import { DeckFolderPickerField } from "./folder-picker";
 import { Button } from "./ui/button";
 import { Dialog } from "./ui/dialog";
 import {
@@ -152,6 +152,8 @@ export function ImportDialog({
   onImported?: () => void;
 }) {
   const folderIndex = useMemo(() => buildFolderIndex(data.decks), [data.decks]);
+  const sourceFolderFieldId = useId();
+  const previewFolderFieldId = useId();
   const own = useMemo(
     () => data.decks.filter((d) => d.isOwner),
     [data.decks],
@@ -1331,21 +1333,19 @@ export function ImportDialog({
                 AI 纠错
               </span>
             </label>
-            <label className="field import-destination-field">
-              导入到文件夹
-              <select
-                aria-label="导入到文件夹"
-                value={deckId}
+            <div className="field import-destination-field">
+              <label htmlFor={sourceFolderFieldId}>导入到文件夹</label>
+              <DeckFolderPickerField
+                id={sourceFolderFieldId}
+                ariaLabel="导入到文件夹"
+                decks={data.decks}
+                mutate={mutate}
+                value={deckId || null}
+                onChange={(id) => setDeckId(id ?? "")}
+                rootLabel={ROOT_FOLDER_LABEL}
                 disabled={locked}
-                onChange={(event) => setDeckId(event.target.value)}
-              >
-                <FolderSelectOptions
-                  decks={data.decks}
-                  includeRoot
-                  rootLabel={ROOT_FOLDER_LABEL}
-                />
-              </select>
-            </label>
+              />
+            </div>
           </div>
 
           <ImportSourceInput
@@ -1557,21 +1557,19 @@ export function ImportDialog({
           {!result && hasPreview && !stale && !seed?.editQuestion && (
             <div className="import-folder-plan-card">
               <div className="import-folder-plan-bar">
-                <label className="field import-destination-field">
-                  目标文件夹
-                  <select
-                    aria-label="预览目标文件夹"
-                    value={deckId}
+                <div className="field import-destination-field">
+                  <label htmlFor={previewFolderFieldId}>目标文件夹</label>
+                  <DeckFolderPickerField
+                    id={previewFolderFieldId}
+                    ariaLabel="预览目标文件夹"
+                    decks={data.decks}
+                    mutate={mutate}
+                    value={deckId || null}
+                    onChange={(id) => setDeckId(id ?? "")}
+                    rootLabel={ROOT_FOLDER_LABEL}
                     disabled={locked}
-                    onChange={(event) => setDeckId(event.target.value)}
-                  >
-                    <FolderSelectOptions
-                      decks={data.decks}
-                      includeRoot
-                      rootLabel={ROOT_FOLDER_LABEL}
-                    />
-                  </select>
-                </label>
+                  />
+                </div>
 
                 {hasNestedPaths && (
                   <div

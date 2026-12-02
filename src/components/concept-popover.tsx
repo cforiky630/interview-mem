@@ -33,6 +33,7 @@ import {
 } from "@/lib/concepts";
 import { RequestError, editConcept } from "@/lib/client";
 import type { Mutate } from "./dialogs";
+import { ConceptFolderPickerField } from "./folder-picker";
 import { Button } from "./ui/button";
 import { useDiscretePresence } from "./use-discrete-presence";
 
@@ -238,6 +239,17 @@ export function ConceptPopover({
     if (!open) return;
     function onKeyDown(event: KeyboardEvent) {
       if (event.key !== "Escape" || event.isComposing) return;
+      if (
+        desktopPresence.ref.current?.querySelector(
+          '.folder-picker-popover[data-open="true"]',
+        ) ||
+        mobileSheetPresence.ref.current?.querySelector(
+          '.folder-picker-popover[data-open="true"]',
+        ) ||
+        (event.target as Element | null)?.closest(".folder-picker-popover")
+      ) {
+        return;
+      }
       event.preventDefault();
       event.stopPropagation();
       if (editingRef.current) {
@@ -268,7 +280,7 @@ export function ConceptPopover({
       window.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("pointerdown", onPointerDown, true);
     };
-  }, [open, isMobileShell, onClose, desktopPresence.ref]);
+  }, [open, isMobileShell, onClose, desktopPresence.ref, mobileSheetPresence.ref]);
 
   function startEdit() {
     if (!displayConcept) return;
@@ -452,25 +464,18 @@ export function ConceptPopover({
                     <label htmlFor={folderFieldId} className="sr-only">
                       所属文件夹
                     </label>
-                    <select
+                    <ConceptFolderPickerField
                       id={folderFieldId}
-                      className="concept-popover-select"
-                      aria-label="所属文件夹"
-                      value={draftFolderId ?? ""}
+                      ariaLabel="所属文件夹"
+                      compact
+                      className="concept-popover-select-wrap"
+                      folders={conceptFolders}
+                      mutate={mutate}
+                      value={draftFolderId}
+                      onChange={setDraftFolderId}
+                      rootLabel={`${CONCEPT_ROOT_LABEL}（根目录）`}
                       disabled={saving}
-                      onChange={(event) =>
-                        setDraftFolderId(event.target.value || null)
-                      }
-                    >
-                      <option value="">{CONCEPT_ROOT_LABEL}（根目录）</option>
-                      {folderIndex.flatList.map((item) => (
-                        <option key={item.folder.id} value={item.folder.id}>
-                          {item.depth > 0
-                            ? `${"\u3000".repeat(item.depth)}${item.path}`
-                            : item.path}
-                        </option>
-                      ))}
-                    </select>
+                    />
                   </div>
                   <div className="concept-popover-field">
                     <label htmlFor={aliasFieldId} className="sr-only">

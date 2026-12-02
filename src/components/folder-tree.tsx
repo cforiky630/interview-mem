@@ -239,9 +239,8 @@ export function FolderTree({
               <span
                 className="folder-tree-pub-mark"
                 title={
-                  folder.visibility === "public"
-                    ? `已公开 v${folder.publishedVersion}`
-                    : `链接分享 v${folder.publishedVersion}`
+                  (folder.visibility === "public" ? "已公开" : "链接分享") +
+                  (folder.releaseLabel ? ` · ${folder.releaseLabel}` : "")
                 }
               >
                 {folder.visibility === "public" ? (

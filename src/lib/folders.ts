@@ -570,7 +570,7 @@ export function findExactDuplicateClusters(
   );
 }
 
-const RECENT_MAX_ITEMS = 30;
+export const RECENT_MAX_ITEMS = 30;
 function recentStorageKey(userId: string): string {
   return `shiyi:recent-questions:${userId}`;
 }
@@ -583,7 +583,7 @@ export function readRecentQuestionIds(userId: string): string[] {
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
     return parsed
-      .filter((item): item is string => typeof item === "string" && item.length > 0)
+      .filter((item): item is string => typeof item === "string" && item.length > 0 && item.length <= 120 && item.isWellFormed() && !item.includes("\0"))
       .slice(0, RECENT_MAX_ITEMS);
   } catch {
     return [];

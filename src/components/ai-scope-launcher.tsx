@@ -101,7 +101,13 @@ export function ScopeLauncher({
     return { total: activePool.length, due, needsEditing };
   }, [activePool]);
 
-  const remoteMatches = useWorkspaceMatches(data.user.id, query.trim().toLowerCase(), "ai", data.compact);
+  const remoteMatches = useWorkspaceMatches(
+    data.user.id,
+    query.trim().toLowerCase(),
+    "ai",
+    data.compact,
+    data,
+  );
   const matches = useMemo(() => {
     const now = Date.now();
     const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);

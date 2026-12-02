@@ -3,6 +3,7 @@ import {
   useCallback,
   useDeferredValue,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -41,34 +42,26 @@ import type {
 import {
   applyAllDeckUpdates,
   applyDeckUpdate,
-  batchSubscribeDecks,
   fetchCatalogDeckPreview,
   fetchRichCatalog,
   followAuthor,
   setAuthorAutoSubscribe,
-  subscribeAllByAuthor,
   unfollowAuthor,
 } from "@/lib/client";
 import { buildFolderIndex, ROOT_FOLDER_LABEL } from "@/lib/folders";
+import {
+  formatReleaseDate,
+  formatReleaseUpdatedBadge,
+} from "@/lib/subscriptions";
 import type { Mutate } from "./dialogs";
-import { FolderSelectOptions } from "./folder-select-options";
+import { DeckFolderPickerField } from "./folder-picker";
+import { SubscribeDialog, type SubscribeTarget } from "./subscribe-dialog";
 import { Button } from "./ui/button";
 import { Dialog } from "./ui/dialog";
 import { useDiscretePresence } from "./use-discrete-presence";
 
 type CatalogTab = "discover" | "authors" | "subscriptions";
 type CatalogSort = "recent" | "popular" | "questions";
-
-function formatShortDate(iso: string): string {
-  const ms = Date.parse(iso);
-  if (!Number.isFinite(ms)) return "";
-  const diffDays = Math.floor((Date.now() - ms) / 86_400_000);
-  if (diffDays <= 0) return "今天更新";
-  if (diffDays === 1) return "昨天更新";
-  if (diffDays < 30) return `${diffDays} 天前`;
-  const d = new Date(ms);
-  return `${d.getFullYear()}.${String(d.getMonth() + 1).padStart(2, "0")}`;
-}
 
 export function Catalog({
   data,
@@ -107,11 +100,13 @@ export function Catalog({
   const [batchMode, setBatchMode] = useState(false);
   const batchBarPresence = useDiscretePresence<HTMLDivElement>(batchMode);
   const [batchIds, setBatchIds] = useState<string[]>([]);
-  const [batchFolderId, setBatchFolderId] = useState("");
+  const [subscribeTarget, setSubscribeTarget] =
+    useState<SubscribeTarget | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [updatingAll, setUpdatingAll] = useState(false);
 
   // Deck Preview modal state
+  const previewFolderFieldId = useId();
   const [previewDeckId, setPreviewDeckId] = useState<string | null>(null);
   const [previewData, setPreviewData] = useState<CatalogDeckPreview | null>(
     null,
@@ -251,6 +246,8 @@ export function Catalog({
         wsDeck && !wsDeck.isOwner
           ? (wsDeck.syncedVersion ?? wsDeck.seenVersion)
           : d.syncedVersion;
+      const syncedLabel =
+        wsDeck && !wsDeck.isOwner ? (wsDeck.releaseLabel ?? null) : null;
       const hasUpdate = Boolean(
         subscribed &&
         syncedVersion !== null &&
@@ -260,6 +257,7 @@ export function Catalog({
         ...d,
         subscribed,
         syncedVersion,
+        syncedLabel,
         hasUpdate,
         authorFollowed: followedAuthorMap.has(d.ownerId),
       };
@@ -392,7 +390,12 @@ export function Catalog({
         folderId: folderId || null,
       });
       if (res) {
-        toast.success("订阅成功；作者发布新版本时你可以自行选择是否更新。");
+        const folderLabel = folderId
+          ? folderIndex.pathOf(folderId)
+          : ROOT_FOLDER_LABEL;
+        toast.success(
+          `已订阅并放入「${folderLabel}」；作者更新时可自行选择是否同步。`,
+        );
         void loadCatalog({ silent: true });
         if (openAfter) {
           closePreview();
@@ -404,38 +407,21 @@ export function Catalog({
     }
   }
 
-  async function handleBatchSubscribe() {
-    if (!activeBatchIds.length || busyKey) return;
-    setBusyKey("batch-sub");
-    try {
-      const res = await batchSubscribeDecks(
-        mutate,
-        activeBatchIds,
-        batchFolderId || null,
-      );
-      if (res) {
-        const added = Number(res.subscribed ?? activeBatchIds.length);
-        const targetLabel = batchFolderId
-          ? folderIndex.pathOf(batchFolderId)
-          : ROOT_FOLDER_LABEL;
-        toast.success(`已批量订阅 ${added} 份资料并放入「${targetLabel}」。`);
-        setBatchIds([]);
-        setBatchFolderId("");
-        setBatchMode(false);
-        void loadCatalog({ silent: true });
-      }
-    } finally {
-      setBusyKey(null);
-    }
-  }
-
-  async function handleApplyUpdate(deckId: string, version: number) {
+  async function handleApplyUpdate(
+    deckId: string,
+    version: number,
+    releaseLabel?: string,
+  ) {
     if (busyKey) return;
     setBusyKey(`upd:${deckId}`);
     try {
       const res = await applyDeckUpdate(mutate, deckId, version);
       if (res) {
-        toast.success(`已更新到 v${version}，个人笔记与复习进度已保留。`);
+        toast.success(
+          releaseLabel
+            ? `已更新到「${releaseLabel}」，个人笔记与复习进度已保留。`
+            : "已更新到最新内容，个人笔记与复习进度已保留。",
+        );
         void loadCatalog({ silent: true });
       }
     } finally {
@@ -526,28 +512,6 @@ export function Catalog({
     }
   }
 
-  async function handleSubscribeAllByAuthor(
-    authorId: string,
-    authorName: string,
-  ) {
-    if (busyKey) return;
-    setBusyKey(`suball:${authorId}`);
-    try {
-      const res = await subscribeAllByAuthor(mutate, authorId);
-      if (res) {
-        const count = Number(res.subscribed ?? 0);
-        toast.success(
-          count > 0
-            ? `已一键订阅「${authorName}」的 ${count} 份公开资料。`
-            : `你已订阅「${authorName}」的全部公开资料。`,
-        );
-        void loadCatalog({ silent: true });
-      }
-    } finally {
-      setBusyKey(null);
-    }
-  }
-
   const previewLiveDeck = useMemo(() => {
     if (!previewData) return null;
     const d = previewData.deck;
@@ -557,10 +521,13 @@ export function Catalog({
       wsDeck && !wsDeck.isOwner
         ? (wsDeck.syncedVersion ?? wsDeck.seenVersion)
         : d.syncedVersion;
+    const syncedLabel =
+      wsDeck && !wsDeck.isOwner ? (wsDeck.releaseLabel ?? null) : null;
     return {
       ...d,
       subscribed,
       syncedVersion,
+      syncedLabel,
       hasUpdate: Boolean(
         subscribed &&
         syncedVersion !== null &&
@@ -707,12 +674,14 @@ export function Catalog({
                       <Button
                         size="sm"
                         variant="outline"
-                        disabled={busyKey === `suball:${focusedAuthor.id}`}
+                        disabled={busyKey !== null}
                         onClick={() =>
-                          void handleSubscribeAllByAuthor(
-                            focusedAuthor.id,
-                            focusedAuthor.name,
-                          )
+                          setSubscribeTarget({
+                            kind: "authorAll",
+                            authorId: focusedAuthor.id,
+                            authorName: focusedAuthor.name,
+                            count: focusedAuthor.unsubscribedDeckCount,
+                          })
                         }
                       >
                         <Download size={14} /> 一键订阅全部 (
@@ -829,13 +798,15 @@ export function Catalog({
                         </button>
                       ) : deck.hasUpdate ? (
                         <span className="deck-status-pill is-update">
-                          有更新 v{deck.publishedVersion}
+                          有更新{deck.releaseLabel ? ` · ${deck.releaseLabel}` : ""}
                         </span>
-                      ) : (
+                      ) : deck.releaseLabel ? (
                         <span className="deck-status-pill">
-                          v{deck.publishedVersion}
+                          {deck.releaseLabel}
                         </span>
-                      )}
+                      ) : deck.subscribed ? (
+                        <span className="deck-status-pill">已订阅</span>
+                      ) : null}
                     </div>
                     <h2 className="catalog-deck-title">{deck.title}</h2>
                     {deck.description && (
@@ -857,7 +828,7 @@ export function Catalog({
                       )}
                       <span>· {deck.subscriberCount} 人订阅</span>
                       {deck.publishedAt && (
-                        <span>· {formatShortDate(deck.publishedAt)}</span>
+                        <span>· {formatReleaseUpdatedBadge(deck.publishedAt)}</span>
                       )}
                     </div>
                     <button
@@ -903,6 +874,7 @@ export function Catalog({
                             void handleApplyUpdate(
                               deck.id,
                               deck.publishedVersion,
+                              deck.releaseLabel,
                             )
                           }
                         >
@@ -911,7 +883,7 @@ export function Catalog({
                           ) : (
                             <Download size={14} />
                           )}{" "}
-                          更新至 v{deck.publishedVersion}
+                          立即更新
                         </Button>
                       ) : deck.subscribed ? (
                         <Button
@@ -924,15 +896,18 @@ export function Catalog({
                       ) : (
                         <Button
                           size="sm"
-                          disabled={busyKey === `sub:${deck.id}`}
-                          onClick={() => void handleSubscribeSingle(deck.id)}
+                          disabled={busyKey !== null}
+                          onClick={() =>
+                            setSubscribeTarget({
+                              kind: "single",
+                              deckId: deck.id,
+                              title: deck.title,
+                              ownerName: deck.ownerName,
+                              count: deck.count,
+                            })
+                          }
                         >
-                          {busyKey === `sub:${deck.id}` ? (
-                            <Loader2 size={14} className="spin" />
-                          ) : (
-                            <Rss size={14} />
-                          )}{" "}
-                          订阅
+                          <Rss size={14} /> 订阅
                         </Button>
                       )}
                     </div>
@@ -1005,36 +980,23 @@ export function Catalog({
               </button>
             </div>
             <div className="batch-bar-actions">
-              <select
-                aria-label="批量订阅目标文件夹"
-                value={batchFolderId}
-                onChange={(e) => setBatchFolderId(e.target.value)}
-                disabled={busyKey === "batch-sub"}
-              >
-                <FolderSelectOptions
-                  decks={data.decks}
-                  includeRoot
-                  rootLabel={`放到：${ROOT_FOLDER_LABEL}`}
-                />
-              </select>
               <Button
                 size="sm"
-                disabled={
-                  busyKey === "batch-sub" || activeBatchIds.length === 0
+                disabled={busyKey !== null || activeBatchIds.length === 0}
+                onClick={() =>
+                  setSubscribeTarget({
+                    kind: "batch",
+                    deckIds: activeBatchIds,
+                    count: activeBatchIds.length,
+                  })
                 }
-                onClick={() => void handleBatchSubscribe()}
               >
-                {busyKey === "batch-sub" ? (
-                  <Loader2 size={14} className="spin" />
-                ) : (
-                  <Download size={14} />
-                )}{" "}
-                批量订阅 ({activeBatchIds.length})
+                <Download size={14} /> 选择位置并订阅 ({activeBatchIds.length})
               </Button>
               <Button
                 variant="ghost"
                 size="sm"
-                disabled={busyKey === "batch-sub"}
+                disabled={busyKey !== null}
                 onClick={() => {
                   setBatchMode(false);
                   setBatchIds([]);
@@ -1155,12 +1117,14 @@ export function Catalog({
                           <Button
                             size="sm"
                             variant="outline"
-                            disabled={busyKey === `suball:${author.id}`}
+                            disabled={busyKey !== null}
                             onClick={() =>
-                              void handleSubscribeAllByAuthor(
-                                author.id,
-                                author.name,
-                              )
+                              setSubscribeTarget({
+                                kind: "authorAll",
+                                authorId: author.id,
+                                authorName: author.name,
+                                count: author.unsubscribedDeckCount,
+                              })
                             }
                           >
                             <Download size={14} /> 一键订阅全部 (
@@ -1285,12 +1249,14 @@ export function Catalog({
                         <Button
                           size="sm"
                           variant="outline"
-                          disabled={busyKey === `suball:${author.authorId}`}
+                          disabled={busyKey !== null}
                           onClick={() =>
-                            void handleSubscribeAllByAuthor(
-                              author.authorId,
-                              author.authorName,
-                            )
+                            setSubscribeTarget({
+                              kind: "authorAll",
+                              authorId: author.authorId,
+                              authorName: author.authorName,
+                              count: author.unsubscribedDeckCount,
+                            })
                           }
                         >
                           一键补订新资料 ({author.unsubscribedDeckCount})
@@ -1328,7 +1294,6 @@ export function Catalog({
           {subscribedDecks.length ? (
             <div className="catalog-sub-list">
               {subscribedDecks.map((deck) => {
-                const pinnedVer = deck.syncedVersion ?? deck.seenVersion;
                 const upd = deck.pendingUpdate;
                 return (
                   <div
@@ -1358,7 +1323,11 @@ export function Catalog({
                           <strong style={{ fontSize: "0.9rem" }}>
                             {deck.title}
                           </strong>
-                          <span className="deck-status-pill">v{pinnedVer}</span>
+                          {deck.releaseLabel && (
+                            <span className="deck-status-pill">
+                              {deck.releaseLabel}
+                            </span>
+                          )}
                           {deck.parentId && (
                             <span className="deck-group-badge">
                               {folderIndex.pathOf(deck.parentId)}
@@ -1379,6 +1348,9 @@ export function Catalog({
                         >
                           {deck.ownerName} · {deck.count} 道题
                           {deck.due > 0 ? ` · ${deck.due} 待复习` : ""}
+                          {deck.publishedAt
+                            ? ` · ${formatReleaseUpdatedBadge(deck.publishedAt)}`
+                            : ""}
                         </p>
                         {upd && (
                           <div
@@ -1386,7 +1358,9 @@ export function Catalog({
                             style={{ marginTop: 6 }}
                           >
                             <span className="deck-status-pill is-update">
-                              v{upd.fromVersion} → v{upd.toVersion}
+                              {upd.toLabel
+                                ? `更新至 ${upd.toLabel}`
+                                : `有更新 · ${formatReleaseDate(upd.publishedAt)}`}
                             </span>
                             {upd.added > 0 && (
                               <span className="update-diff-pill is-added">
@@ -1413,7 +1387,11 @@ export function Catalog({
                           size="sm"
                           disabled={busyKey === `upd:${deck.id}`}
                           onClick={() =>
-                            void handleApplyUpdate(deck.id, upd.toVersion)
+                            void handleApplyUpdate(
+                              deck.id,
+                              upd.toVersion,
+                              upd.toLabel,
+                            )
                           }
                         >
                           {busyKey === `upd:${deck.id}` ? (
@@ -1480,7 +1458,14 @@ export function Catalog({
         title={previewLiveDeck?.title ?? "资料预览"}
         description={
           previewLiveDeck
-            ? `${previewLiveDeck.ownerName} · v${previewLiveDeck.publishedVersion} · ${previewData?.totalQuestions ?? previewLiveDeck.count} 道题`
+            ? [
+                previewLiveDeck.ownerName,
+                previewLiveDeck.releaseLabel ||
+                  formatReleaseUpdatedBadge(previewLiveDeck.publishedAt),
+                `${previewData?.totalQuestions ?? previewLiveDeck.count} 道题`,
+              ]
+                .filter(Boolean)
+                .join(" · ")
             : "查看资料目录与内容概览后再决定是否订阅"
         }
         className="catalog-preview-dialog"
@@ -1553,7 +1538,11 @@ export function Catalog({
                 <div className="publish-notice">
                   <Rss size={16} />
                   <p>
-                    v{previewLiveDeck.publishedVersion} 更新说明：
+                    {previewLiveDeck.releaseLabel
+                      ? `${previewLiveDeck.releaseLabel} 更新说明：`
+                      : previewLiveDeck.publishedAt
+                        ? `${formatReleaseDate(previewLiveDeck.publishedAt)}更新说明：`
+                        : "更新说明："}
                     {previewLiveDeck.releaseSummary}
                   </p>
                 </div>
@@ -1676,21 +1665,21 @@ export function Catalog({
                 </div>
               </div>
               {!previewLiveDeck.isOwner && !previewLiveDeck.subscribed && (
-                <label className="field">
-                  订阅后放入我的文件夹
-                  <select
-                    aria-label="订阅后放入我的文件夹"
-                    value={previewFolderId}
-                    onChange={(e) => setPreviewFolderId(e.target.value)}
+                <div className="field">
+                  <label htmlFor={previewFolderFieldId}>
+                    订阅后放入我的文件夹
+                  </label>
+                  <DeckFolderPickerField
+                    id={previewFolderFieldId}
+                    ariaLabel="订阅后放入我的文件夹"
+                    decks={data.decks}
+                    mutate={mutate}
+                    value={previewFolderId || null}
+                    onChange={(id) => setPreviewFolderId(id ?? "")}
+                    rootLabel={ROOT_FOLDER_LABEL}
                     disabled={busyKey !== null}
-                  >
-                    <FolderSelectOptions
-                      decks={data.decks}
-                      includeRoot
-                      rootLabel={ROOT_FOLDER_LABEL}
-                    />
-                  </select>
-                </label>
+                  />
+                </div>
               )}
             </>
           ) : null}
@@ -1722,14 +1711,13 @@ export function Catalog({
                   await handleApplyUpdate(
                     previewLiveDeck.id,
                     previewLiveDeck.publishedVersion,
+                    previewLiveDeck.releaseLabel,
                   );
                   closePreview();
                   onOpenDeck(previewLiveDeck.id);
                 }}
               >
-                <Download size={15} /> 更新至 v
-                {previewLiveDeck.publishedVersion}
-                并打开
+                <Download size={15} /> 立即更新并打开
               </Button>
             ) : previewLiveDeck.subscribed ? (
               <Button
@@ -1762,6 +1750,20 @@ export function Catalog({
             ))}
         </div>
       </Dialog>
+
+      <SubscribeDialog
+        target={subscribeTarget}
+        decks={data.decks}
+        mutate={mutate}
+        onClose={() => setSubscribeTarget(null)}
+        onSubscribed={(completed) => {
+          if (completed.kind === "batch") {
+            setBatchIds([]);
+            setBatchMode(false);
+          }
+          void loadCatalog({ silent: true });
+        }}
+      />
     </div>
   );
 }
