@@ -201,8 +201,8 @@ const SettingsCard = dynamic(() =>
   import("./settings-card").then((m) => m.SettingsCard),
 );
 import type { SettingsTab } from "./settings-card";
-const QuestionActionDialog = dynamic(() =>
-  import("./question-action-dialog").then((m) => m.QuestionActionDialog),
+const DeleteQuestionDialog = dynamic(() =>
+  import("./delete-question-dialog").then((m) => m.DeleteQuestionDialog),
 );
 
 import type { ImportSeed } from "./import-dialog";
@@ -478,10 +478,7 @@ function WorkspaceApp({ sessionId, preload }: {
         ? (initialRoute.current.authorId ?? null)
         : null),
   );
-  const [questionAction, setQuestionAction] = useState<{
-    question: QuestionView;
-    action: "delete" | "move";
-  } | null>(null);
+  const [questionToDelete, setQuestionToDelete] = useState<QuestionView | null>(null);
   const [globalSearchOpen, setGlobalSearchOpen] = useState<boolean | null>(null);
   const mobileSearchOpen =
     device.isMobileShell && view === "today" && globalSearchOpen === true;
@@ -1032,6 +1029,14 @@ function WorkspaceApp({ sessionId, preload }: {
     );
     setSidebarOpen(false);
   }
+  function openQuestionMove(question: QuestionView) {
+    setMoveSelection({
+      questionIds: [question.id],
+      label: question.title,
+      initialTargetId: question.deckId,
+    });
+  }
+
   function openQuestion(
     question: Pick<QuestionView, "id">,
     orderedIds?: string[],
@@ -2056,9 +2061,7 @@ function WorkspaceApp({ sessionId, preload }: {
                     setCreateQuestionOpen(true);
                   }}
                   onImport={(fid) => openImport(fid)}
-                  onDeleteQuestion={(q) =>
-                    setQuestionAction({ question: q, action: "delete" })
-                  }
+                  onDeleteQuestion={setQuestionToDelete}
                   onFavorite={toggleFavorite}
                   onGenerateAnswer={answerDraft.open}
                   onApplyUpdate={async (id, targetVersion) => {
@@ -2158,15 +2161,8 @@ function WorkspaceApp({ sessionId, preload }: {
                 importCommitted.current = onCommitted;
                 setImportOpen(true);
               }}
-              onDelete={() =>
-                setQuestionAction({
-                  question: currentQuestion,
-                  action: "delete",
-                })
-              }
-              onMove={() =>
-                setQuestionAction({ question: currentQuestion, action: "move" })
-              }
+              onDelete={() => setQuestionToDelete(currentQuestion)}
+              onMove={() => openQuestionMove(currentQuestion)}
               onGenerateAnswer={answerDraft.open}
               onFavorite={() => void toggleFavorite(currentQuestion)}
               mutate={mutate}
@@ -2230,15 +2226,8 @@ function WorkspaceApp({ sessionId, preload }: {
                 cram={currentSession.mode === "cram"}
                 cramLabel={currentSession.label}
                 onBack={() => finishReview()}
-                onDelete={() =>
-                  setQuestionAction({
-                    question: currentReview,
-                    action: "delete",
-                  })
-                }
-                onMove={() =>
-                  setQuestionAction({ question: currentReview, action: "move" })
-                }
+                onDelete={() => setQuestionToDelete(currentReview)}
+                onMove={() => openQuestionMove(currentReview)}
                 onGenerateAnswer={answerDraft.open}
                 onFavorite={() => void toggleFavorite(currentReview)}
                 mutate={mutate}
@@ -2496,18 +2485,13 @@ function WorkspaceApp({ sessionId, preload }: {
         />
       )}
       {answerDraft.question && !settingsState.open && <AiAnswerDialog draft={answerDraft} />}
-      {questionAction && (
-        <QuestionActionDialog
-          {...questionAction}
-          data={data}
+      {questionToDelete && (
+        <DeleteQuestionDialog
+          question={questionToDelete}
           mutate={mutate}
-          onClose={() => setQuestionAction(null)}
+          onClose={() => setQuestionToDelete(null)}
           onDone={() => {
-            if (
-              questionAction.action === "delete" &&
-              view === "question" &&
-              questionId === questionAction.question.id
-            ) {
+            if (view === "question" && questionId === questionToDelete.id) {
               setQuestionId(null);
               returnToQuestionOrigin();
             }

@@ -1,44 +1,23 @@
 "use client";
 import { useState } from "react";
 import { Loader2, Trash2 } from "lucide-react";
-import type { QuestionView, Workspace } from "@/lib/types";
+import type { QuestionView } from "@/lib/types";
 import type { Mutate } from "./dialogs";
 import { Dialog } from "./ui/dialog";
 import { Button } from "./ui/button";
-import { FolderMoveDialog } from "./folder-move-dialog";
 
-export function QuestionActionDialog({
+export function DeleteQuestionDialog({
   question,
-  action,
-  data,
   mutate,
   onClose,
   onDone,
 }: {
   question: QuestionView;
-  action: "delete" | "move";
-  data: Workspace;
   mutate: Mutate;
   onClose: () => void;
   onDone: () => void;
 }) {
   const [busy, setBusy] = useState(false);
-
-  if (action === "move") {
-    return (
-      <FolderMoveDialog
-        selection={{
-          questionIds: [question.id],
-          label: question.title,
-          initialTargetId: question.deckId,
-        }}
-        decks={data.decks}
-        mutate={mutate}
-        onClose={onClose}
-        onDone={() => onDone()}
-      />
-    );
-  }
 
   async function confirmDelete() {
     if (busy) return;
