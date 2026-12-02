@@ -2,7 +2,7 @@
 
 拾忆是面向面试准备和日常复习的 Web 应用。把 Markdown 资料整理成学习卡，积累常用概念，用间隔复习巩固记忆。阅读时可划选原文向 AI 追问，电脑和手机共用同一份账号资料。
 
-[验证记录](docs/VERIFICATION.md) · [部署说明](deploy/README.md) · [内容校验报告](docs/content-review-2026-11-14.md)
+[GitHub 仓库](https://github.com/cforiky630/shiyi) · [验证记录](docs/VERIFICATION.md) · [部署说明](deploy/README.md) · [内容校验报告](docs/content-review-2026-11-14.md)
 
 ## 本地运行
 
@@ -188,7 +188,7 @@ npm run build
 
 同一应用部署到服务器后，电脑和手机访问同一个 HTTPS 地址，使用相同账号即可同步。
 
-GitHub Actions 会在推送代码到 `main` 后运行检查、构建 Linux amd64 镜像，并用 PostgreSQL 验证健康检查，成功后发布到 GHCR。服务器使用 `compose.yaml` 下载镜像，部署方式见 [部署说明](deploy/README.md)。镜像采用 standalone 产物，启动前执行数据库迁移，通过 `/api/health` 检查数据库状态。项目根目录创建忽略提交的 `.env`，填写：
+推送代码到 `main` 后，[shiyi CI and Linux image](https://github.com/cforiky630/shiyi/actions/workflows/image.yml) 会运行检查、构建 Linux amd64 镜像，并用 PostgreSQL 和 Redis 验证镜像。通过后发布到 `ghcr.io/cforiky630/shiyi`。手动运行时可用 `publish` 设置是否发布。服务器使用 `compose.yaml` 下载镜像，部署方式见 [部署说明](deploy/README.md)。镜像采用 standalone 产物，启动前执行数据库迁移，通过 `/api/health` 检查数据库状态。项目根目录创建忽略提交的 `.env`，填写：
 
 ```dotenv
 BETTER_AUTH_URL=https://your-domain.example
@@ -197,7 +197,7 @@ KEY_ENCRYPTION_SECRET=GENERATE_A_DIFFERENT_RANDOM_SECRET
 POSTGRES_PASSWORD=GENERATE_A_DATABASE_PASSWORD
 REDIS_PASSWORD=GENERATE_A_REDIS_PASSWORD
 # 从 Actions 摘要复制固定 digest 引用；首次也可使用 main 标签。
-SHIYI_IMAGE=ghcr.io/cforiky630/interview-mem:main
+SHIYI_IMAGE=ghcr.io/cforiky630/shiyi:main
 ```
 
 每次运行下面的命令生成一个独立随机值。不要将真实值提交到 Git：

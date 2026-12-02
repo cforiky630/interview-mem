@@ -60,7 +60,7 @@ services:
       retries: 10
     restart: unless-stopped
   app:
-    image: ${SHIYI_IMAGE:-ghcr.io/cforiky630/interview-mem:main}
+    image: ${SHIYI_IMAGE:-ghcr.io/cforiky630/shiyi:main}
     init: true
     mem_limit: 2200m
     ports:

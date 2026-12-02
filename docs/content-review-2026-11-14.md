@@ -24,7 +24,7 @@
 
 ### RAG02-01 · 跨语言召回依赖具体模型，不能概括为都能召回
 
-类别：适用条件需补充。位置：[RAG/02-RAG有几种召回方式、一般设置几路召回.md 第 23 行](<F:/Project/interview-memory/content/interview-original/RAG/02-RAG有几种召回方式、一般设置几路召回.md:23>)。
+类别：适用条件需补充。位置：[RAG/02-RAG有几种召回方式、一般设置几路召回.md 第 23 行](<../content/interview-original/RAG/02-RAG有几种召回方式、一般设置几路召回.md?plain=1#L23>)。
 
 > - **优点：** 语义泛化好，同义、改写、跨语言表达都能召回，不依赖词面重合
 
@@ -36,7 +36,7 @@
 
 ### RAG02-02 · 领域外泛化不意味着必须微调
 
-类别：适用条件需补充。位置：[RAG/02-RAG有几种召回方式、一般设置几路召回.md 第 24 行](<F:/Project/interview-memory/content/interview-original/RAG/02-RAG有几种召回方式、一般设置几路召回.md:24>)。
+类别：适用条件需补充。位置：[RAG/02-RAG有几种召回方式、一般设置几路召回.md 第 24 行](<../content/interview-original/RAG/02-RAG有几种召回方式、一般设置几路召回.md?plain=1#L24>)。
 
 > - **缺点：** 语义相似不等同于任务相关：同词异义、主题相近但不含答案的文档会被误召回；对数字、型号、否定和罕见实体的辨别能力弱；领域外泛化下降、需微调，长文本截断与分块会稀释语义；缺乏可解释性。
 
@@ -48,7 +48,7 @@
 
 ### RAG03-01 · BM25 与向量召回的失效场景会重叠
 
-类别：概念问题。位置：[RAG/03-如何提升RAG的召回率和准确率.md 第 48 行](<F:/Project/interview-memory/content/interview-original/RAG/03-如何提升RAG的召回率和准确率.md:48>)。
+类别：概念问题。位置：[RAG/03-如何提升RAG的召回率和准确率.md 第 48 行](<../content/interview-original/RAG/03-如何提升RAG的召回率和准确率.md?plain=1#L48>)。
 
 > - 同时使用 BM25 与向量召回，通过 RRF 或加权融合。两者失效场景不重叠：BM25 漏同义改写，向量漏未登录词与精确 ID。
 
@@ -60,7 +60,7 @@
 
 ### RAG03-02 · 是否重建索引取决于检索表示是否改变
 
-类别：适用条件需补充。位置：[RAG/03-如何提升RAG的召回率和准确率.md 第 57 行](<F:/Project/interview-memory/content/interview-original/RAG/03-如何提升RAG的召回率和准确率.md:57>)。
+类别：适用条件需补充。位置：[RAG/03-如何提升RAG的召回率和准确率.md 第 57 行](<../content/interview-original/RAG/03-如何提升RAG的召回率和准确率.md?plain=1#L57>)。
 
 > - 换重排模型无需重建索引（无状态打分），换嵌入模型则必须全量重编码。
 
@@ -72,7 +72,7 @@
 
 ### RAG03-03 · 解析错误不等于 Recall 指标本身不可信
 
-类别：适用条件需补充。位置：[RAG/03-如何提升RAG的召回率和准确率.md 第 11 行](<F:/Project/interview-memory/content/interview-original/RAG/03-如何提升RAG的召回率和准确率.md:11>)。
+类别：适用条件需补充。位置：[RAG/03-如何提升RAG的召回率和准确率.md 第 11 行](<../content/interview-original/RAG/03-如何提升RAG的召回率和准确率.md?plain=1#L11>)。
 
 > **默认排查顺序：** 解析与分块 → 混合召回与精排 → 查询改写、迭代检索等增量手段。依据是：上游错误会让下游指标不可信（解析坏了，Recall@K 就是脏的），且下游优化补不回上游损失（证据被切碎，重排也无物可排）；增量手段延迟与不确定性最高。**若指标显示瓶颈在别处，按证据调整，不照搬顺序**——顺序决定先查哪里，指标决定改哪里。
 
@@ -84,7 +84,7 @@
 
 ### NOTE-01 · RAG 不是不再依赖参数化知识
 
-类别：概念问题。位置：[笔记/2026-11-13.md 第 3 行](<F:/Project/interview-memory/content/interview-original/笔记/2026-11-13.md:3>)。
+类别：概念问题。位置：[笔记/2026-11-13.md 第 3 行](<../content/interview-original/笔记/2026-11-13.md?plain=1#L3>)。
 
 > RAG(Retrival-Augmented Generation)的核心思想是将信息检索（IR）系统与LLM相结合，不在依赖LLM内部的参数化知识生成答案、而是先从外部知识库中检索出相关的信息，把这些信息作为上下文提交给LLM，使其根据该上下文生成更准确更可靠的答案
 
@@ -96,7 +96,7 @@
 
 ### NOTE-02 · 拼写纠错与模糊匹配不能直接等同
 
-类别：概念问题。位置：[笔记/2026-11-13.md 第 52 行](<F:/Project/interview-memory/content/interview-original/笔记/2026-11-13.md:52>)。
+类别：概念问题。位置：[笔记/2026-11-13.md 第 52 行](<../content/interview-original/笔记/2026-11-13.md?plain=1#L52>)。
 
 > 1. **文本归一化**（分析器层）：统一大小写、全半角、词干、停用词、同义词，让不同写法落到同一 term；拼写纠错属于模糊匹配，不算归一化。
 
@@ -108,7 +108,7 @@
 
 ### NOTE-03 · 缺失补 0 的含义取决于归一化方法
 
-类别：适用条件需补充。位置：[笔记/2026-11-13.md 第 61 行](<F:/Project/interview-memory/content/interview-original/笔记/2026-11-13.md:61>)。
+类别：适用条件需补充。位置：[笔记/2026-11-13.md 第 61 行](<../content/interview-original/笔记/2026-11-13.md?plain=1#L61>)。
 
 > - 两者都只表达"本组内相对高低"，跨 query 不可比；缺失文档按 0 处理，或只用存在路径并重归一化权重。
 
@@ -120,7 +120,7 @@
 
 ### NOTE-04 · RAG 英文全称中的 Retrieval 拼写
 
-类别：术语笔误。位置：[笔记/2026-11-13.md 第 3 行](<F:/Project/interview-memory/content/interview-original/笔记/2026-11-13.md:3>)。
+类别：术语笔误。位置：[笔记/2026-11-13.md 第 3 行](<../content/interview-original/笔记/2026-11-13.md?plain=1#L3>)。
 
 > RAG(Retrival-Augmented Generation)的核心思想是将信息检索（IR）系统与LLM相结合，不在依赖LLM内部的参数化知识生成答案、而是先从外部知识库中检索出相关的信息，把这些信息作为上下文提交给LLM，使其根据该上下文生成更准确更可靠的答案
 
@@ -132,7 +132,7 @@
 
 ### NOTE-05 · 向量空间中的“举例”应指“距离”
 
-类别：术语笔误。位置：[笔记/2026-11-13.md 第 28 行](<F:/Project/interview-memory/content/interview-original/笔记/2026-11-13.md:28>)。
+类别：术语笔误。位置：[笔记/2026-11-13.md 第 28 行](<../content/interview-original/笔记/2026-11-13.md?plain=1#L28>)。
 
 > 原理：使用嵌入模型将query和文档转换为低维密集向量，语义相近的文本在向量空间中的举例也更近
 

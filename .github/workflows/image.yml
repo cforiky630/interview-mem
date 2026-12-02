@@ -1,4 +1,4 @@
-name: Check and publish Linux image
+name: shiyi CI and Linux image
 
 on:
   push:
@@ -8,6 +8,11 @@ on:
     branches: [main]
     paths-ignore: ["docs/**", "README.md", "deploy/README.md"]
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the verified shiyi image to GHCR
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -86,6 +91,7 @@ jobs:
           docker compose --project-name shiyi-ci up -d --no-build --pull never --wait --wait-timeout 120
           node deploy/smoke.mjs http://localhost:3107
       - name: Log in to GitHub Container Registry
+        if: github.event_name == 'push' || inputs.publish
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
@@ -93,9 +99,10 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Publish the tested image
         # 发布刚刚测试过的同一个镜像，不在测试后重新构建。
+        if: github.event_name == 'push' || inputs.publish
         shell: bash
         run: |
-          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/shiyi"
           tag="sha-${GITHUB_SHA}"
           docker tag "$SHIYI_IMAGE" "$image:$tag"
           docker push "$image:$tag"

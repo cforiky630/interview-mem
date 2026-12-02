@@ -4,16 +4,24 @@
 
 ## 自动构建
 
-推送代码到 `main`，或在 GitHub Actions 中手动运行 **Check and publish Linux image**：
+推送代码到 `main` 会运行 [shiyi CI and Linux image](https://github.com/cforiky630/shiyi/actions/workflows/image.yml)。也可以在 Actions 选择 `main` 手动运行。
 
 1. 在 Linux 上安装锁定依赖，运行类型检查和 Node 测试。
 2. 构建 Linux amd64 镜像，启动临时 PostgreSQL，自动应用迁移。
 3. 在运行中的镜像上检查 PostgreSQL 和 Redis 就绪状态，再验证注册、登录和已登录工作区。全部通过后发布同一个镜像。
-4. 发布 `ghcr.io/cforiky630/interview-mem:sha-完整提交SHA` 和 `:main`。Actions 摘要提供完整 digest 引用，部署时可固定到这一内容版本。
+4. 发布 `ghcr.io/cforiky630/shiyi:sha-完整提交SHA` 和 `:main`。Actions 摘要提供完整 digest 引用，部署时可固定到这一内容版本。
 
-PR 只运行只读的类型检查和 Node 测试。文档修改不触发自动构建；需要时可手动运行。发布使用本次工作流的 `GITHUB_TOKEN`，不需要填写个人 Token、数据库密码或生产密钥；第三方 Actions 固定到完整提交 SHA。
+`main` 上手动运行时，`publish` 默认勾选。取消勾选后仍执行检查、构建和容器验证，GHCR 的登录和发布步骤会跳过。PR 和在其他分支上手动运行时，只执行类型检查和 Node 测试。
 
-首次发布的 GHCR 包默认为私有。可在 [Package 设置](https://github.com/users/cforiky630/packages/container/package/interview-mem) 中将镜像设为公开，服务器即可免登录拉取；保留私有时，服务器需要用至少有 `read:packages` 权限的 classic PAT 登录 `ghcr.io`，输入使用 `docker login ghcr.io -u cforiky630` 的密码提示。不要将 Token 写进项目或命令参数。参见 [GHCR 官方认证说明](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry)。
+在命令行手动验证镜像可以运行下面的命令。
+
+```sh
+gh workflow run image.yml --repo cforiky630/shiyi --ref main -f publish=false
+```
+
+代码变更推送到 `main` 后会自动发布。只修改文档时可手动运行。CI 使用工作流的 `GITHUB_TOKEN` 发布镜像。第三方 Actions 固定到完整提交 SHA。
+
+首次发布的 GHCR 包默认为私有。可在 [Package 设置](https://github.com/users/cforiky630/packages/container/package/shiyi) 中将镜像设为公开，服务器即可免登录拉取；保留私有时，服务器需要用至少有 `read:packages` 权限的 classic PAT 登录 `ghcr.io`，输入使用 `docker login ghcr.io -u cforiky630` 的密码提示。不要将 Token 写进项目或命令参数。参见 [GHCR 官方认证说明](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry)。
 
 当前只构建常见 Intel / AMD 服务器使用的 `linux/amd64`；ARM64 服务器需要另加构建和验证。CI 发布镜像后不会自动登录你的服务器，服务器的更新由下面的命令完成。
 
@@ -30,8 +38,10 @@ REDIS_PASSWORD=独立的Redis密码
 # 4 GB 宿主机建议调低：PGPOOL_MAX=15, NODE_OPTIONS=--max-old-space-size=1024
 # 并相应调整 compose.yaml 中 db shared_buffers=512MB、redis --maxmemory 192mb。
 # 推荐从 Actions 摘要复制 SHIYI_IMAGE=...@sha256:...，固定到已验证的镜像。
-SHIYI_IMAGE=ghcr.io/cforiky630/interview-mem:main
+SHIYI_IMAGE=ghcr.io/cforiky630/shiyi:main
 ```
+
+现有服务器更新时，从新仓库的 Actions 摘要复制完整的 `SHIYI_IMAGE=ghcr.io/cforiky630/shiyi@sha256:…` 到服务器的 `.env`。旧部署记录的完整镜像引用可用于回退。
 
 ### Cloudflare、人机验证（Turnstile）与邮箱验证码（Resend）
 
