@@ -1,6 +1,6 @@
 # 单服务器镜像部署
 
-使用一个应用容器和 PostgreSQL 17。默认从 GitHub Container Registry 下载已经测试的 Linux amd64 镜像，服务器只需 Docker Compose 和 HTTPS 反向代理。应用只映射到服务器本机的 `127.0.0.1:3000`。
+使用一个应用容器、PostgreSQL 17 和 Redis 7。默认从 GitHub Container Registry 下载已经测试的 Linux amd64 镜像，服务器只需 Docker Compose 和 HTTPS 反向代理。应用只映射到服务器本机的 `127.0.0.1:3000`。
 
 ## 自动构建
 
@@ -122,7 +122,7 @@ docker compose -f compose.yaml -f compose.build.yaml up -d --build --wait
 
 ## 工作区性能验收
 
-- 先用同一测试账号和题库，在当前镜像记录首屏、打开收藏页、收藏、笔记和题目保存。分别从浏览器直连源站和公网入口采集冷、热样本，记录 P50/P95、响应体积和请求数。浏览器的 `Server-Timing` 会显示鉴权、应用、工作区读取和 JSON 编码时间。Nginx 的 `shiyi-timing.log` 记录代理和上游耗时，不记录查询字符串或 Cookie。
-- 在 PostgreSQL 副本应用 0020 到 0023，核对发布摘要、稳定题目 ID、历史时区和复习日计数，并记录迁移耗时。生产备份后，先用固定了新镜像的 `docker compose run --rm --no-deps app node deploy/migrate.mjs` 单独运行迁移。0020 会重写题目表并回填发布摘要，按副本实测耗时安排维护窗口。生产核对通过后再启动新应用，切换页面读取。
+- 先用同一测试账号和题库，在当前镜像记录首屏、打开资料库与收藏页、滚动翻页、搜索、收藏、笔记和题目保存。分别从浏览器直连源站和公网入口采集冷、热样本，记录 P50/P95、响应体积和请求数。浏览器的 `Server-Timing` 会显示鉴权、应用、工作区读取、`library` 分页查询和 JSON 编码时间。Nginx 的 `shiyi-timing.log` 记录代理和上游耗时，不记录查询字符串或 Cookie。
+- 在 PostgreSQL 副本应用 0020 到 0025，核对发布摘要、稳定题目 ID、历史时区、复习日计数和发布标签，并记录迁移耗时。生产备份后，先用固定了新镜像的 `docker compose run --rm --no-deps app node deploy/migrate.mjs` 单独运行迁移。0020 会重写题目表并回填发布摘要；0024 将 `review_events` 逐行统计触发器切换为语句级暂存（`review_day_pending` / `review_day_pending_deltas`）+ 提交前按用户和日期批量合并；0025 为 `deck_releases` 增加默认为空字符串的 `label` 列，可按副本实测耗时安排维护窗口。生产核对通过后再启动新应用，切换页面读取。
 - 部署后重复基线测试，并在副本上对慢查询运行 `EXPLAIN (ANALYZE, BUFFERS)`，检查连接池与锁等待。若入口耗时仍占主要差值，用带固定域名的命名隧道并行验证，仅缓存带指纹静态资产。
-- 性能契约可用 `node --import tsx --test tests/workspace-performance.test.ts` 验证。设置 `SHIYI_TEST_POSTGRES=1` 并指向独立空 PostgreSQL 测试库即可用同一套测试覆盖原生引擎。回滚时恢复原镜像以切回旧读取路径。保留 0020 到 0023 迁移和触发器，使回滚期间的写入继续更新派生数据和变更日志。再次切换前用业务记录核对投影，并通过新首屏快照获取游标。
+- 性能与并发契约可用 `node --import tsx --test tests/workspace-performance.test.ts` 与 `node --import tsx --test tests/workspace-library-pages.test.ts` 验证。设置 `SHIYI_TEST_POSTGRES=1`（面向 `workspace-performance.test.ts`）或 `SHIYI_TEST_POSTGRES_URL=postgresql://...`（库名需为 `shiyi_test_*` 或 `shiyi_review_*`，运行 `tests/postgres-study-concurrency.test.ts`）并指向独立空 PostgreSQL 测试库，即可覆盖原生行锁与语句级触发器。回滚时恢复原镜像以切回旧读取路径，保留 0020 到 0025 迁移和触发器，使回滚期间的写入继续更新派生数据和变更日志。再次切换前用业务记录核对投影，并通过新首屏快照获取游标。

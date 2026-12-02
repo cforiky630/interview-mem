@@ -144,3 +144,21 @@
 - 175 项 Node 测试、TypeScript 检查及生产构建通过。搜索测试覆盖匹配排序、内容片段、路径与来源筛选。复习测试覆盖同一浏览器标签页内的状态保存及账号隔离。
 - 桌面检查覆盖「今日」的全局搜索弹窗、快捷键、来源筛选与结果跳转。资料和概念使用文件夹树导航，窄窗口或手机使用可点击的上级路径。
 - 手机检查使用 Chromium 触摸视口和模拟的软键盘可视区域。顶栏放大镜可打开搜索，软键盘占用视口时底栏可见且可切换模块。重新打开搜索会保留关键词和筛选，输入框回到可见位置。
+
+## 2026-12-02 并发一致性、资料库分页、批量发布与目录/版本体验统一
+
+- **数据并发与批处理收口**：
+  - `src/server/question-lifecycle.ts` 在重复题合并时按固定顺序锁定相关学习卡片，覆盖并发尚未建卡场景，并仅写回实际变化的字段，避免覆盖 untouched 字段。
+  - `src/app/api/reviews/route.ts` 在提交事务内按「题目 → 卡片」顺序复核自有题目的版本、归档与删除状态，同时保留订阅题绑定到固定发布版本的语义。
+  - `src/app/api/decks/route.ts` 的 `batchPublish` 先按文件夹摘要、内容哈希和版本跳过未变化目录，仅对实际变更目录读取完整正文并在发布阶段做最终版本校验。
+  - 新增迁移 `drizzle/0024_review_day_batch_triggers.sql`，将 `review_events` 的日统计触发器改造为语句级暂存（`review_day_pending` / `review_day_pending_deltas`）与提交前延迟按用户和日期批量合并（未修改 `0000`–`0023` 已发布迁移）。
+  - 新增原生 PostgreSQL 并发回归测试 `tests/postgres-study-concurrency.test.ts`（显式配置 `SHIYI_TEST_POSTGRES_URL` 时执行真实行锁、并发建卡/合并/复习、批量发布竞态以及时区切换与清理并发下的日统计一致性）。
+- **资料库游标分页与数据库侧搜索**：
+  - 新增 `GET /api/workspace/library`、`src/server/library-pages.ts`、`src/server/library-search.ts`、`src/components/use-library-pages.ts` 与 `tests/workspace-library-pages.test.ts`：默认资料库按范围和稳定游标增量取下一页；阅读器直接使用当前范围的相邻题 ID，不阻塞于全库拉取；资料库搜索在 SQL 层按关键词缩小候选集并分页返回，保留中文子串匹配及订阅题固定发布版本语义，不截断长答案或长笔记。
+- **订阅存放选址、全站目录选择器统一与发布里程碑标签**：
+  - 新增迁移 `drizzle/0025_deck_release_label.sql`，为 `deck_releases` 增加可选里程碑标签 `label`（最多 32 字符），保留内部单调版本锁与快照引用不变；界面层改用相对发布时间、变更摘要（`+新增 / ~修改 / -移除`）与可选里程碑标签，移除原始 `v1`/`v2` 递增版本号展示。
+  - 新增 `FolderPickerPanel` / `DeckFolderPickerField` / `ConceptFolderPickerField`（`src/components/folder-picker.tsx`）与 `SubscribeDialog`（`src/components/subscribe-dialog.tsx`），统一「发现资料」页 4 类订阅入口、新建/导入/移动/AI 存卡、概念移动/创建/批注与编辑表单，全部支持搜索筛选与一站式内联新建文件夹并自动选中；修复 `CreateQuestionDialog`、`AiSaveDialog` 和 `SubscribeDialog` 打开期间因依赖变化导致的状态重置缺陷。
+- **最终代码验证结果**：
+  - `npm run typecheck` 通过，`npm run build`（Next.js 16.4.6 webpack，29/29 路由）通过，`git diff --check` 通过。
+  - `npm test` 共 207 项：205 项通过、0 项失败、2 项按设计跳过（需显式配置本地原生 PostgreSQL 环境变量的并发回归测试 `tests/postgres-study-concurrency.test.ts` 与游标测试）。
+  - 独立临时本地环境（`http://localhost:3110`，临时 PGlite，验毕已清理）实机浏览器验证通过：`1280×840` 桌面视口复测「新建资料」内联新建文件夹与保存入夹正常，先前提及的 4 类订阅入口、全站无残留原生目录 `<select>` 与 `390×844` 窄视口均无异常，0 未捕获页面错误与 0 应用报错；桌面 WebView 未模拟触屏设备的 `(pointer: coarse)` 媒体查询，移动端底栏抽屉分支未在真机触屏环境实测。
