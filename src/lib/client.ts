@@ -53,7 +53,9 @@ export async function api<T>(
               : "application/json",
           }),
       ...(options.userId ? { "X-Workspace-User": options.userId } : {}),
-      ...(options.workspaceCursor ? { "X-Workspace-Cursor": options.workspaceCursor } : {}),
+      ...(options.workspaceCursor
+        ? { "X-Workspace-Cursor": options.workspaceCursor }
+        : {}),
       ...(options.workspaceSync ? { "X-Workspace-Sync": "2" } : {}),
     },
     body: file ?? (data === undefined ? undefined : JSON.stringify(data)),
@@ -380,16 +382,6 @@ export async function batchSubscribeDecks(
     action: "batchSubscribe",
     deckIds,
     folderId,
-  });
-}
-
-export async function batchUnsubscribeDecks(
-  mutate: WorkspaceMutate,
-  deckIds: string[],
-) {
-  return mutate("/api/decks", {
-    action: "batchUnsubscribe",
-    deckIds,
   });
 }
 

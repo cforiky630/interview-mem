@@ -19,11 +19,3 @@ export function canTransitionDisplay(): boolean {
   probe.remove();
   return supportsDisplayTransition;
 }
-
-export function supportsTopLayerExit(): boolean {
-  return (
-    typeof window !== "undefined" &&
-    !!window.CSS?.supports?.("overlay", "auto") &&
-    canTransitionDisplay()
-  );
-}

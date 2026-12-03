@@ -1,6 +1,7 @@
 node_modules/
 .next/
 .next-build/
+/next-env.d.ts
 .data/
 .cache/
 .env*

@@ -1,16 +1,20 @@
 import { and, type SQL, type SQLWrapper, sql } from "drizzle-orm";
 import { releases, studyCards } from "@/db/schema";
 import type { Database } from "@/db";
-import { matchesQuestionSearch, type SearchQuestion } from "@/lib/workspace-search";
-
-export const libraryAnswerExcerpt = (answer: SQLWrapper) => sql`left(${answer}, 1200)`;
-export const libraryNoteExcerpt = (note: SQLWrapper) => sql`left(${note}, 400)`;
+import {
+  matchesQuestionSearch,
+  type SearchQuestion,
+} from "@/lib/workspace-search";
 
 function isFilterableTerm(term: string) {
   if (!term) return false;
   for (const ch of term) {
     if (/^[\x21-\x7e]$/.test(ch)) continue;
-    if (!/[\s\p{M}]/u.test(ch) && ch.toLowerCase() === ch && ch.toUpperCase() === ch)
+    if (
+      !/[\s\p{M}]/u.test(ch) &&
+      ch.toLowerCase() === ch &&
+      ch.toUpperCase() === ch
+    )
       continue;
     return false;
   }
@@ -43,7 +47,9 @@ export function librarySearchCandidates(
     select string_agg(tag, ' ') from jsonb_array_elements_text(${fields.tags}) as tags(tag)
   ), ${fields.path}, ${fields.answer}, ${fields.note})`;
   const literalTerms = filterable.filter((term) => !/[a-z]/.test(term));
-  const asciiTerms = filterable.filter((term) => /[a-z]/.test(term)).slice(0, 16);
+  const asciiTerms = filterable
+    .filter((term) => /[a-z]/.test(term))
+    .slice(0, 16);
   const predicates: SQL[] = [];
   if (literalTerms.length) {
     predicates.push(sql`not exists (
@@ -62,7 +68,11 @@ type PinnedSearchRow = Omit<SearchQuestion, "answer" | "note"> & {
   version: number;
 };
 
-export function pinnedSearchKey(row: { deckId: string; version: number; id: string }) {
+export function pinnedSearchKey(row: {
+  deckId: string;
+  version: number;
+  id: string;
+}) {
   return JSON.stringify([row.deckId, row.version, row.id]);
 }
 
@@ -74,12 +84,22 @@ export async function matchPinnedLibraryRows(
 ) {
   if (!candidates.length) return new Set<string>();
   const byKey = new Map(candidates.map((row) => [pinnedSearchKey(row), row]));
-  const targets = candidates.map(({ id, deckId, version, title, tags, folderPath }) => ({
-    id, deck: deckId, version, title, tags, path: folderPath,
-  }));
+  const targets = candidates.map(
+    ({ id, deckId, version, title, tags, folderPath }) => ({
+      id,
+      deck: deckId,
+      version,
+      title,
+      tags,
+      path: folderPath,
+    }),
+  );
   const condition = librarySearchCandidates(terms, {
-    title: sql`entry.title`, tags: sql`entry.tags`, path: sql`entry.path`,
-    answer: sql`entry.answer`, note: sql`entry.note`,
+    title: sql`entry.title`,
+    tags: sql`entry.tags`,
+    path: sql`entry.path`,
+    answer: sql`entry.answer`,
+    note: sql`entry.note`,
   });
   const result = await db.execute<{
     id: string;
@@ -111,7 +131,13 @@ export async function matchPinnedLibraryRows(
   for (const row of result.rows) {
     const key = pinnedSearchKey(row);
     const candidate = byKey.get(key)!;
-    if (matchesQuestionSearch({ ...candidate, answer: row.answer ?? "", note: row.note ?? "" }, terms, "full"))
+    if (
+      matchesQuestionSearch(
+        { ...candidate, answer: row.answer ?? "", note: row.note ?? "" },
+        terms,
+        "full",
+      )
+    )
       matches.add(key);
   }
   return matches;

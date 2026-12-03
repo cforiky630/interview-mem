@@ -1,8 +1,4 @@
-import type {
-  ConceptFolderView,
-  ConceptView,
-  QuestionAnnotationColor,
-} from "./types";
+import type { ConceptFolderView, ConceptView } from "./types";
 import { compareNaturalNames } from "./folders";
 
 export const MAX_CONCEPTS = 500;
@@ -44,13 +40,6 @@ export function buildConceptSources<T extends { id: string }>(
   }
   return sources;
 }
-
-export const CONCEPT_COLORS: readonly QuestionAnnotationColor[] = [
-  "accent",
-  "amber",
-  "sky",
-  "rose",
-] as const;
 
 export const CONCEPT_SKIP_SELECTOR =
   "pre, code, .katex, .katex-display, a, button, textarea, input, select, script, style, svg, mark.prose-annotation-mark, .prose-concept-link";
@@ -190,17 +179,13 @@ type PhrasePatternResult = {
 };
 
 /**
- * Build a regex source string for a single concept phrase (term or alias):
+ * Build the match pattern for a single concept phrase (term or alias).
  * - Case-insensitive (combined regex uses `gi`)
  * - Spaces, hyphens (`-`, `–`, `—`, `−`), underscores (`_`), middots (`·`) are interchangeable
  * - Hyphenated ASCII pairs with both sides >= 2 letters also match joined form (e.g. Cross-Encoder -> crossencoder)
  * - Optional whitespace between CJK and Latin boundaries ("大Key" <-> "大 Key")
  * - Strict ASCII word boundary guards (`(?<![A-Za-z0-9_])` / `(?![A-Za-z0-9_])`) while allowing adjacent CJK
  */
-export function buildConceptPhraseRegexSource(phrase: string): string | null {
-  return compilePhrasePattern(phrase)?.source ?? null;
-}
-
 function compilePhrasePattern(phrase: string): PhrasePatternResult | null {
   const normalized = phrase.normalize("NFKC").trim();
   const cleaned = normalized.replace(TRIM_SEPARATORS_RE, "");
@@ -526,9 +511,9 @@ export function applyConceptLinks<Concept extends ConceptLinkInput>(
   return { matchedConceptIds, matchCount, cleanup };
 }
 
-export function sortConceptsNatural<
-  T extends Pick<ConceptView, "id" | "term">,
->(concepts: readonly T[]): T[] {
+export function sortConceptsNatural<T extends Pick<ConceptView, "id" | "term">>(
+  concepts: readonly T[],
+): T[] {
   return [...concepts].sort(
     (a, b) => compareNaturalNames(a.term, b.term) || a.id.localeCompare(b.id),
   );
@@ -906,7 +891,8 @@ export function recomputeConceptFolderState(
 
   const nextConcepts = sortConceptsNatural(
     concepts.map((c) => {
-      const validFolderId = c.folderId && byId.has(c.folderId) ? c.folderId : null;
+      const validFolderId =
+        c.folderId && byId.has(c.folderId) ? c.folderId : null;
       const folder = validFolderId ? byId.get(validFolderId) : undefined;
       return {
         ...c,

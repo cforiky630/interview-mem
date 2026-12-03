@@ -10,10 +10,7 @@ import {
   type PublishedDeckGroup,
 } from "@/db/schema";
 import { markdownDocument, mergeQuestionTags } from "@/lib/markdown-source";
-import {
-  isQuestionDue,
-  isQuestionMajorRevisionDue,
-} from "@/lib/review-queue";
+import { isQuestionDue, isQuestionMajorRevisionDue } from "@/lib/review-queue";
 import { ROOT_FOLDER_LABEL } from "@/lib/folders";
 import {
   buildConceptFolderIndex,
@@ -39,7 +36,6 @@ import {
   loadActiveOwnedFolders,
 } from "./folders";
 
-export type AiChatScope = "question" | "deck" | "workspace";
 export type ToolQuestionRef = {
   id: string;
   title: string;
@@ -95,7 +91,9 @@ function formatReleaseGroupPath(
     parts.push(node.title);
     cursor = node.parentId;
   }
-  return parts.length ? `${rootTitle} / ${parts.reverse().join(" / ")}` : rootTitle;
+  return parts.length
+    ? `${rootTitle} / ${parts.reverse().join(" / ")}`
+    : rootTitle;
 }
 
 export const WORKSPACE_AI_TOOLS: ProviderTool[] = [
@@ -116,7 +114,8 @@ export const WORKSPACE_AI_TOOLS: ProviderTool[] = [
           offset: { type: "integer", minimum: 0 },
           folderId: {
             type: ["string", "null"],
-            description: "全局作用域可指定概念文件夹 ID，null 表示搜索全部概念。",
+            description:
+              "全局作用域可指定概念文件夹 ID，null 表示搜索全部概念。",
           },
         },
         required: ["query"],
@@ -134,7 +133,8 @@ export const WORKSPACE_AI_TOOLS: ProviderTool[] = [
         properties: {
           query: {
             type: "string",
-            description: "检索关键词（空格分隔多关键词）；留空则按最近更新排序。",
+            description:
+              "检索关键词（空格分隔多关键词）；留空则按最近更新排序。",
           },
           filter: {
             type: "string",
@@ -210,7 +210,8 @@ export const CONCEPT_READ_TOOLS: ProviderTool[] = [
     type: "function",
     function: {
       name: "get_concept",
-      description: "按概念 ID 读取完整释义、别名、位置及来源题。修改释义前先读取。",
+      description:
+        "按概念 ID 读取完整释义、别名、位置及来源题。修改释义前先读取。",
       parameters: {
         type: "object",
         properties: { id: { type: "string" } },
@@ -237,7 +238,11 @@ export const CONCEPT_READ_TOOLS: ProviderTool[] = [
 export async function listAiConceptFolders(userId: string) {
   const db = await getDb();
   const folders = await db
-    .select({ id: conceptFolders.id, parentId: conceptFolders.parentId, title: conceptFolders.title })
+    .select({
+      id: conceptFolders.id,
+      parentId: conceptFolders.parentId,
+      title: conceptFolders.title,
+    })
     .from(conceptFolders)
     .where(eq(conceptFolders.userId, userId))
     .orderBy(conceptFolders.title, conceptFolders.id);
@@ -290,7 +295,11 @@ function precomputedDiceSimilarity(
 export async function assertDeckChatAccess(userId: string, deckId: string) {
   const db = await getDb();
   const [own] = await db
-    .select({ id: decks.id, title: decks.title, description: decks.description })
+    .select({
+      id: decks.id,
+      title: decks.title,
+      description: decks.description,
+    })
     .from(decks)
     .where(
       and(
@@ -316,7 +325,9 @@ export async function assertDeckChatAccess(userId: string, deckId: string) {
         eq(releases.version, subscriptions.seenVersion),
       ),
     )
-    .where(and(eq(subscriptions.userId, userId), eq(subscriptions.deckId, deckId)));
+    .where(
+      and(eq(subscriptions.userId, userId), eq(subscriptions.deckId, deckId)),
+    );
   if (!sub) throw new AppError(404, "文件夹不存在或无权访问。");
   return { ...sub, isOwner: false };
 }
@@ -358,7 +369,10 @@ async function resolveQuestionLocation(
         ),
       )
       .where(
-        and(eq(subscriptions.userId, userId), eq(subscriptions.deckId, q.deckId)),
+        and(
+          eq(subscriptions.userId, userId),
+          eq(subscriptions.deckId, q.deckId),
+        ),
       ),
     loadActiveOwnedFolders(db, userId),
   ]);
@@ -537,7 +551,9 @@ export async function loadScopedPool(
         title: g.title,
         path: `${placementPrefix}${formatReleaseGroupPath(release.title, release.groups, g.id)}`,
       }));
-      const groupPathMap = new Map(releaseGroupEntries.map((g) => [g.id, g.path]));
+      const groupPathMap = new Map(
+        releaseGroupEntries.map((g) => [g.id, g.path]),
+      );
       deckInfoMap.set(release.deckId, {
         title: release.title,
         path: rootPath,
@@ -553,7 +569,8 @@ export async function loadScopedPool(
           markdownDocument(snippet).tags,
         );
         const fsrs = (study?.fsrs as StoredCard | null) ?? null;
-        const groupId = q.groupId && groupPathMap.has(q.groupId) ? q.groupId : null;
+        const groupId =
+          q.groupId && groupPathMap.has(q.groupId) ? q.groupId : null;
         pool.push({
           id: q.id,
           deckId: release.deckId,
@@ -605,7 +622,13 @@ async function searchScopedConcepts(
   userId: string,
   scope: "deck" | "workspace",
   pool: ScopedPool["pool"],
-  { query = "", id, folderId, limit, offset = 0 }: {
+  {
+    query = "",
+    id,
+    folderId,
+    limit,
+    offset = 0,
+  }: {
     query?: string;
     id?: string;
     folderId?: string | null;
@@ -617,24 +640,38 @@ async function searchScopedConcepts(
   let concepts;
   if (folderId) {
     const snapshot = await listConceptSnapshot(userId);
-    const subtree = buildConceptFolderIndex(snapshot.conceptFolders).subtreeIds(folderId);
-    concepts = snapshot.concepts.filter((concept) => subtree.has(concept.folderId));
+    const subtree = buildConceptFolderIndex(snapshot.conceptFolders).subtreeIds(
+      folderId,
+    );
+    concepts = snapshot.concepts.filter((concept) =>
+      subtree.has(concept.folderId),
+    );
   } else {
     concepts = await listConcepts(userId);
   }
   const mentioned = new Set(
-    key ? findConceptMatchesInText(query.normalize("NFKC"), concepts).map(({ concept }) => concept.id) : [],
+    key
+      ? findConceptMatchesInText(query.normalize("NFKC"), concepts).map(
+          ({ concept }) => concept.id,
+        )
+      : [],
   );
   const candidates = concepts
     .filter((concept) => {
       if (id) return concept.id === id;
-      return !key || mentioned.has(concept.id) ||
-        [concept.term, ...concept.aliases].some((name) => normalizeConceptKey(name).includes(key));
+      return (
+        !key ||
+        mentioned.has(concept.id) ||
+        [concept.term, ...concept.aliases].some((name) =>
+          normalizeConceptKey(name).includes(key),
+        )
+      );
     })
     .sort((a, b) => Number(mentioned.has(b.id)) - Number(mentioned.has(a.id)));
-  const page = scope === "workspace"
-    ? candidates.slice(offset, offset + limit)
-    : candidates;
+  const page =
+    scope === "workspace"
+      ? candidates.slice(offset, offset + limit)
+      : candidates;
   if (!page.length) return { matches: [], refs: [], nextOffset: null };
 
   const db = await getDb();
@@ -651,10 +688,12 @@ async function searchScopedConcepts(
       ),
     );
   const sources = buildConceptSources(page, pool, annotations);
-  const inScope = scope === "workspace"
-    ? page
-    : candidates.filter((concept) => sources.get(concept.id)?.size);
-  const pageOfMatches = scope === "workspace" ? inScope : inScope.slice(offset, offset + limit);
+  const inScope =
+    scope === "workspace"
+      ? page
+      : candidates.filter((concept) => sources.get(concept.id)?.size);
+  const pageOfMatches =
+    scope === "workspace" ? inScope : inScope.slice(offset, offset + limit);
   const matches = pageOfMatches.map((concept) => ({
     id: concept.id,
     term: concept.term,
@@ -671,7 +710,9 @@ async function searchScopedConcepts(
       })),
   }));
   const refs = new Map(
-    matches.flatMap((match) => match.sources.map((ref) => [ref.id, ref] as const)),
+    matches.flatMap((match) =>
+      match.sources.map((ref) => [ref.id, ref] as const),
+    ),
   );
   const total = scope === "workspace" ? candidates.length : inScope.length;
   return {
@@ -775,10 +816,7 @@ export async function executeWorkspaceTool(
           .select({ note: studyCards.note })
           .from(studyCards)
           .where(
-            and(
-              eq(studyCards.userId, userId),
-              eq(studyCards.questionId, q.id),
-            ),
+            and(eq(studyCards.userId, userId), eq(studyCards.questionId, q.id)),
           ),
         resolveQuestionLocation(userId, q),
       ]);
@@ -811,14 +849,20 @@ export async function executeWorkspaceTool(
   const getPool = () =>
     typeof cachedPool === "function"
       ? cachedPool()
-      : cachedPool ?? loadScopedPool(userId, scope, deckId);
+      : (cachedPool ?? loadScopedPool(userId, scope, deckId));
 
-  const offset = typeof args.offset === "number" && Number.isSafeInteger(args.offset)
-    ? Math.max(0, args.offset)
-    : 0;
+  const offset =
+    typeof args.offset === "number" && Number.isSafeInteger(args.offset)
+      ? Math.max(0, args.offset)
+      : 0;
   if (scope === "workspace" && name === "list_concept_folders") {
-    const query = typeof args.query === "string" ? args.query.trim().toLowerCase().slice(0, 120) : "";
-    const folders = (await listAiConceptFolders(userId)).filter((folder) => folder.path.toLowerCase().includes(query));
+    const query =
+      typeof args.query === "string"
+        ? args.query.trim().toLowerCase().slice(0, 120)
+        : "";
+    const folders = (await listAiConceptFolders(userId)).filter((folder) =>
+      folder.path.toLowerCase().includes(query),
+    );
     return {
       output: {
         folders: folders.slice(offset, offset + 30),
@@ -832,12 +876,21 @@ export async function executeWorkspaceTool(
   if (scope === "workspace" && name === "get_concept") {
     const id = typeof args.id === "string" ? args.id.trim() : "";
     if (!id || id.length > 120) {
-      return { output: { error: "请提供检索得到的概念 ID。" }, label: "读取概念详情", refs: [] };
+      return {
+        output: { error: "请提供检索得到的概念 ID。" },
+        label: "读取概念详情",
+        refs: [],
+      };
     }
     const { pool } = await getPool();
-    const { matches, refs } = await searchScopedConcepts(userId, scope, pool, { id, limit: 1 });
+    const { matches, refs } = await searchScopedConcepts(userId, scope, pool, {
+      id,
+      limit: 1,
+    });
     return {
-      output: matches[0] ? { concept: matches[0] } : { error: "找不到此概念。" },
+      output: matches[0]
+        ? { concept: matches[0] }
+        : { error: "找不到此概念。" },
       label: "读取概念详情",
       refs,
     };
@@ -856,9 +909,12 @@ export async function executeWorkspaceTool(
     const { pool } = await getPool();
     let folderId;
     if (scope === "workspace") {
-      folderId = args.folderId === null
-        ? null
-        : (typeof args.folderId === "string" ? args.folderId.trim().slice(0, 120) : "") || conceptFolderId;
+      folderId =
+        args.folderId === null
+          ? null
+          : (typeof args.folderId === "string"
+              ? args.folderId.trim().slice(0, 120)
+              : "") || conceptFolderId;
     }
     const { matches, refs, nextOffset } = await searchScopedConcepts(
       userId,
@@ -954,7 +1010,10 @@ export async function executeWorkspaceTool(
           pa.item.tags.some((t) => pb.item.tags.includes(t))
             ? 0.06
             : 0;
-        const score = Math.min(1, Math.round((titleSim + tagBonus) * 100) / 100);
+        const score = Math.min(
+          1,
+          Math.round((titleSim + tagBonus) * 100) / 100,
+        );
         if (score >= 0.48) {
           pairs.push({
             similarity: score,
@@ -1132,12 +1191,11 @@ export async function buildFallbackScopeSummary(
       tags: q.tags,
       needsEditing: q.needsEditing,
     }));
-  let { matches, refs } = await searchScopedConcepts(
-    userId,
-    scope,
-    pool,
-    { query, limit: 4, folderId: conceptFolderId },
-  );
+  let { matches, refs } = await searchScopedConcepts(userId, scope, pool, {
+    query,
+    limit: 4,
+    folderId: conceptFolderId,
+  });
   if (!matches.length && conceptFolderId !== undefined) {
     ({ matches, refs } = await searchScopedConcepts(userId, scope, pool, {
       limit: 4,
@@ -1151,9 +1209,7 @@ export async function buildFallbackScopeSummary(
     folders: deckRows.map((d) => ({
       title: d.title,
       path: d.path,
-      ...(d.groups.length
-        ? { subfolders: d.groups.map((g) => g.path) }
-        : {}),
+      ...(d.groups.length ? { subfolders: d.groups.map((g) => g.path) } : {}),
     })),
     recentQuestions: top,
   });
