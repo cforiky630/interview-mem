@@ -165,9 +165,69 @@ npm run library:import -- --source content/interview-original --owner <OWNER_UUI
 
 ## 备份与恢复
 
-在「设置」→「数据与备份」的「本地备份与恢复」中选择「导出备份」，可下载当前账号的 `.json.gz` 压缩备份。恢复时用「选择备份文件」校验并预览，再确认合并。也可以选择以前导出的 `.json`。合并会补回缺失的资料和记录，保留当前账号已有的数据。
+所有业务与账号数据（用户账号、文件夹、题目与原文、发布快照与订阅、概念与批注、笔记、FSRS 复习记录、AI 对话以及加密保存的用户 API Key）均保存在 **PostgreSQL** 中（Docker Compose 对应 `postgres-data` 数据卷，托管库对应 `DATABASE_URL`，本地开发对应 `.data/postgres` 嵌入式目录）。Redis 仅作内存态会话缓存、限流与邮件冷却使用（`--save "" --appendonly no`），应用容器无本地状态，两者均无需备份。
 
-在线恢复支持最多 20 MiB 上传和 64 MiB 解压后的 JSON。较大的旧 JSON 会由支持 gzip 压缩的浏览器先压缩。整站备份及大规模恢复使用 PostgreSQL 归档。[部署备份说明](deploy/README.md#更新与备份)
+**密钥需与数据库分开保管**：备份 `.env` 或 `.env.local` 中的 `KEY_ENCRYPTION_SECRET` 与 `BETTER_AUTH_SECRET`，不要与数据库归档放在同一个压缩包中。`KEY_ENCRYPTION_SECRET` 丢失会导致已有用户的 AI API Key 无法解密；`BETTER_AUTH_SECRET` 丢失会导致已有登录会话失效。
+
+### 生产服务器整站备份与恢复（PostgreSQL / Docker Compose）
+
+1. **在线热备（无需停服）**
+
+   在服务器项目目录执行，将归档保存在项目目录与 Web 目录之外，建议搭配 `cron` 定时执行并同步到异地机器或私有对象存储：
+
+   ```sh
+   mkdir -p ../shiyi-backups
+   docker compose exec -T db pg_dump -U shiyi -d shiyi -Fc > ../shiyi-backups/shiyi-$(date +%F-%H%M%S).dump
+   ```
+
+   若使用外部托管 PostgreSQL（配置了 `DATABASE_URL`），除云厂商自动快照外，可执行 `pg_dump "$DATABASE_URL" -Fc -f shiyi-$(date +%F).dump` 导出归档。
+
+2. **恢复演练（先验证，不覆盖线上库）**
+
+   ```sh
+   docker compose exec -T db createdb -U shiyi shiyi_restore_check
+   docker compose exec -T db pg_restore -U shiyi -d shiyi_restore_check --no-owner --no-privileges < ../shiyi-backups/shiyi-xxxx.dump
+   # 核对表与数据无误后删除演练库
+   docker compose exec -T db dropdb -U shiyi shiyi_restore_check
+   ```
+
+3. **正式全库恢复（使用已验证的归档）**
+
+   恢复前确认 `.env` 中保留了原来的 `KEY_ENCRYPTION_SECRET` 与 `BETTER_AUTH_SECRET`。操作期间**不要**执行 `docker compose down -v`（`-v` 会删除 `postgres-data` 数据卷）。
+
+   ```sh
+   docker compose stop app
+   docker compose exec -T db dropdb -U shiyi --if-exists --force shiyi
+   docker compose exec -T db createdb -U shiyi shiyi
+   docker compose exec -T db pg_restore -U shiyi -d shiyi --no-owner --no-privileges < ../shiyi-backups/shiyi-xxxx.dump
+   docker compose up -d --no-build --wait
+   ```
+
+   使用外部托管 PostgreSQL 时，先停止应用实例，再执行 `pg_restore -d "$DATABASE_URL" --no-owner --no-privileges < shiyi-xxxx.dump` 还原到干净的目标库后重启应用。更多运维细节见 [部署备份说明](deploy/README.md#更新与备份)。
+
+### 本地嵌入式数据库备份与恢复（PGlite）
+
+本地未配置 `DATABASE_URL` 时数据位于 `.data/postgres` 目录。因为 PGlite 为单进程嵌入式数据库，**备份与恢复前都必须先完全停止** `npm run dev` 或本地 `npm run start`，并单独妥善保存 `.env.local` 中的密钥。
+
+1. **备份**
+
+   ```powershell
+   $ts = Get-Date -Format "yyyyMMdd-HHmmss"
+   Compress-Archive -Path .data\postgres -DestinationPath "..\shiyi-local-db-$ts.zip"
+   ```
+
+2. **恢复**
+
+   先停掉本地开发/预览进程，核对 `.env.local` 中的原密钥未变化，再移走旧目录并解压恢复：
+
+   ```powershell
+   if (Test-Path .data\postgres) { Move-Item .data\postgres ".data\postgres.bak-$(Get-Date -Format 'yyyyMMdd-HHmmss')" }
+   Expand-Archive -Path "..\shiyi-local-db-xxxx.zip" -DestinationPath ".data"
+   ```
+
+### 单账号应用内备份与合并恢复（`.json.gz`）
+
+在「设置」→「数据与备份」的「本地备份与恢复」中选择「导出备份」，可下载当前登录账号的 `.json.gz` 压缩备份；恢复时用「选择备份文件」校验并预览，再确认合并（也兼容早期导出的 `.json`，单次在线恢复限制 20 MiB 上传、64 MiB 解压后 JSON）。合并仅补回缺失的资料与记录，保留当前账号已有数据；该方式**不含**其他用户数据、账号登录凭证和加密存储的 AI API Key，只适用于个人迁移，不能替代后台整库备份。
 
 ## 验证
 

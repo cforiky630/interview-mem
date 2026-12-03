@@ -99,15 +99,28 @@ curl --fail https://study.example.com/api/health
 更新前备份数据库，并另行备份 `KEY_ENCRYPTION_SECRET` 与 `BETTER_AUTH_SECRET`。记录当前的 `SHIYI_IMAGE` 引用，升级时保留相同密钥；直接更换加密主密钥会使已有用户的模型 Key 无法解密。
 
 ```sh
-docker compose exec -T db pg_dump -U shiyi -d shiyi -Fc -f /tmp/shiyi.dump
-docker compose cp db:/tmp/shiyi.dump ../shiyi-backup.dump
-docker compose exec -T db rm /tmp/shiyi.dump
+mkdir -p ../shiyi-backups
+docker compose exec -T db pg_dump -U shiyi -d shiyi -Fc > ../shiyi-backups/shiyi-$(date +%F-%H%M%S).dump
 # 将 .env 中的 SHIYI_IMAGE 改为新构建的 digest，再更新应用。
 docker compose pull app
 docker compose up -d --no-build --wait
 ```
 
-备份文件包含账号与私有数据，应保存在项目目录之外并复制到另一台机器。将自定义格式备份恢复到独立的空数据库后核对账号、题库和记录，再切换流量；不要在没有验证备份的情况下覆盖现有数据库。参考 [PostgreSQL 备份工具](https://www.postgresql.org/docs/17/app-pgdump.html)。`docker compose down` 保留数据卷；不要加 `-v`。
+备份文件包含账号与私有数据，应保存在项目目录之外并复制到另一台机器。先将自定义格式备份恢复到独立的空数据库核对账号、题库和记录，演练通过后再用于灾难恢复；不要在没有验证备份的情况下覆盖现有数据库。参考 [PostgreSQL 备份工具](https://www.postgresql.org/docs/17/app-pgdump.html)。`docker compose down` 保留数据卷；不要加 `-v`。
+
+```sh
+# 1. 恢复演练（不覆盖线上库）
+docker compose exec -T db createdb -U shiyi shiyi_restore_check
+docker compose exec -T db pg_restore -U shiyi -d shiyi_restore_check --no-owner --no-privileges < ../shiyi-backups/shiyi-xxxx.dump
+docker compose exec -T db dropdb -U shiyi shiyi_restore_check
+
+# 2. 正式全库恢复（确保 .env 中保留了原 KEY_ENCRYPTION_SECRET 与 BETTER_AUTH_SECRET）
+docker compose stop app
+docker compose exec -T db dropdb -U shiyi --if-exists --force shiyi
+docker compose exec -T db createdb -U shiyi shiyi
+docker compose exec -T db pg_restore -U shiyi -d shiyi --no-owner --no-privileges < ../shiyi-backups/shiyi-xxxx.dump
+docker compose up -d --no-build --wait
+```
 
 切回旧版本时，将 `SHIYI_IMAGE` 改回之前记录的 digest，再拉取、启动。此操作只更换程序，不自动回滚数据库；涉及不兼容的数据库迁移时需要使用已验证的备份恢复。
 
