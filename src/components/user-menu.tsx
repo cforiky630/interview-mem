@@ -13,6 +13,7 @@ import {
   LogOut,
   Plug,
   SlidersHorizontal,
+  UserRound,
 } from "lucide-react";
 import { getDeviceProfile } from "@/lib/device-profile";
 import { userInitials } from "@/lib/user-display";
@@ -348,6 +349,19 @@ export function UserMenu({
           aria-labelledby={triggerId}
           {...({ focusgroup: "menu nomemory" } as Record<string, string>)}
         >
+          <button
+            type="button"
+            onPointerMove={handleItemPointerMove}
+            onClick={() => {
+              closeMenu("none");
+              onOpenSettings("account");
+            }}
+          >
+            <span className="user-menu-item-icon" aria-hidden="true">
+              <UserRound size={15} />
+            </span>
+            <span>个人资料</span>
+          </button>
           <button
             type="button"
             onPointerMove={handleItemPointerMove}

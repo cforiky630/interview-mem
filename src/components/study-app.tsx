@@ -54,7 +54,7 @@ import {
   folderQuestionScope,
   recordRecentQuestionId,
 } from "@/lib/folders";
-import type { QuestionView, DeckView } from "@/lib/types";
+import type { QuestionView, DeckView, Workspace } from "@/lib/types";
 import {
   positionInLoadedLibrary,
   type LibraryReadingPosition,
@@ -545,11 +545,19 @@ export function StudyApp() {
       </div>
     );
   if (!sessionId) return <AuthScreen />;
-  return <WorkspaceApp key={sessionId} sessionId={sessionId} preload={preload} />;
+  return (
+    <WorkspaceApp
+      key={sessionId}
+      sessionId={sessionId}
+      sessionUser={session?.user}
+      preload={preload}
+    />
+  );
 }
 
-function WorkspaceApp({ sessionId, preload }: {
+function WorkspaceApp({ sessionId, sessionUser, preload }: {
   sessionId: string;
+  sessionUser?: Workspace["user"];
   preload: () => Promise<WorkspaceBootstrap | null>;
 }) {
   const initialRoute = useRef<RouteState | null>(null);
@@ -1705,6 +1713,7 @@ function WorkspaceApp({ sessionId, preload }: {
         )}
       </div>
     );
+  const account = sessionUser ?? data.user;
   function focusCurrentSearch() {
     if (!data || isNavigating) return false;
     if (view === "today" && !mobileSearchOpen) {
@@ -2052,7 +2061,7 @@ function WorkspaceApp({ sessionId, preload }: {
             <Sparkles size={15} />
           </button>
           <UserMenu
-            user={data.user}
+            user={account}
             settingsOpen={settingsState.open}
             hasAiKey={data.settings.hasKey}
             aiModel={data.settings.model}
@@ -2820,6 +2829,7 @@ function WorkspaceApp({ sessionId, preload }: {
           onClose={() =>
             setSettingsState((prev) => ({ ...prev, open: false }))
           }
+          account={account}
           data={data}
           mutate={mutate}
           onRefreshWorkspace={() => refresh(false)}

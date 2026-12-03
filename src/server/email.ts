@@ -27,8 +27,8 @@ function subjectFor(type: OtpEmailType): { subject: string; actionLabel: string 
       return { subject: "拾忆 · 登录验证码", actionLabel: "登录你的拾忆账号" };
     case "forget-password":
       return { subject: "拾忆 · 重置密码验证码", actionLabel: "重置登录密码" };
-    default:
-      return { subject: "拾忆 · 邮箱验证码", actionLabel: "确认邮箱操作" };
+    case "change-email":
+      return { subject: "拾忆 · 更换邮箱验证码", actionLabel: "确认更换邮箱" };
   }
 }
 

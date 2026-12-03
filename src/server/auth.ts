@@ -1,9 +1,18 @@
 import { betterAuth } from "better-auth";
-import { APIError, createAuthMiddleware, isAPIError } from "better-auth/api";
+import {
+  APIError,
+  createAuthMiddleware,
+  getSessionFromCtx,
+  isAPIError,
+} from "better-auth/api";
 import { captcha, emailOTP } from "better-auth/plugins";
 import { drizzleAdapter } from "@better-auth/drizzle-adapter";
 import { getDb } from "@/db";
 import * as schema from "@/db/schema";
+import {
+  DISPLAY_NAME_MAX_LENGTH,
+  normalizeDisplayName,
+} from "@/lib/user-display";
 import {
   applicationOrigins,
   validateProductionEnvironment,
@@ -113,6 +122,7 @@ async function createAuth() {
         otpLength: 6,
         expiresIn: 300,
         allowedAttempts: 3,
+        changeEmail: { enabled: true },
         async sendVerificationOTP({ email, otp, type }) {
           await checkOtpEmailQuota(email);
           await sendOtpEmail({ email, otp, type });
@@ -199,6 +209,41 @@ async function createAuth() {
           const email =
             typeof ctx.body?.email === "string" ? ctx.body.email : undefined;
           if (password) assertStrongPassword(password, email);
+        } else if (
+          ctx.path === "/update-user" ||
+          ctx.path === "/email-otp/request-email-change" ||
+          ctx.path === "/email-otp/change-email"
+        ) {
+          const session = await getSessionFromCtx(ctx);
+          if (!session)
+            throw new APIError("UNAUTHORIZED", {
+              message: "请先登录。",
+              code: "UNAUTHENTICATED",
+            });
+          const createdMs = new Date(session.session.createdAt).getTime();
+          if (Date.now() - createdMs > SESSION_ABSOLUTE_MAX_MS)
+            throw new APIError("UNAUTHORIZED", {
+              message: "登录会话已超时，请重新登录。",
+              code: "SESSION_EXPIRED",
+            });
+          const expectedUser = ctx.headers?.get("X-Workspace-User");
+          if (expectedUser && expectedUser !== session.user.id)
+            throw new APIError("CONFLICT", {
+              message: "账号已切换，请刷新页面后重试。",
+              code: "ACCOUNT_CHANGED",
+            });
+          if (ctx.path === "/update-user" && ctx.body?.name !== undefined) {
+            const name = normalizeDisplayName(ctx.body.name);
+            if (!name)
+              throw new APIError("BAD_REQUEST", {
+                message:
+                  "请输入 1 至 " +
+                  DISPLAY_NAME_MAX_LENGTH +
+                  " 个字符的单行昵称。",
+                code: "INVALID_DISPLAY_NAME",
+              });
+            ctx.body.name = name;
+          }
         } else if (
           ctx.path === "/change-password" ||
           ctx.path === "/email-otp/reset-password" ||

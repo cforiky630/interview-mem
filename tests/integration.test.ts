@@ -16,6 +16,7 @@ process.env.BETTER_AUTH_URL = "http://localhost:3000";
 const { getAuth } = await import("../src/server/auth");
 const { getDb } = await import("../src/db");
 const { credentials, decks, reviewEvents } = await import("../src/db/schema");
+const authRoute = await import("../src/app/api/auth/[...all]/route");
 const workspace = await import("../src/app/api/workspace/route");
 const importer = await import("../src/app/api/import/route");
 const deckRoute = await import("../src/app/api/decks/route");
@@ -75,6 +76,46 @@ async function snapshot(user: UserContext) {
   assert.equal(response.status, 200);
   return response.json();
 }
+
+test("profile updates validate the display name and respect the signed-in account", async () => {
+  const owner = await register("profile-owner", "192.0.2.71");
+  const other = await register("profile-other", "192.0.2.72");
+  const path = "/api/auth/update-user";
+
+  function update(user: UserContext, name: string, expectedUser = user.id) {
+    const input = request(user, path, { name });
+    input.headers.set("X-Workspace-User", expectedUser);
+    return authRoute.POST(input);
+  }
+
+  const unsigned = await update({ ...owner, cookie: "" }, "未登录");
+  assert.equal(unsigned.status, 401);
+  const staleTab = await update(other, "旧页面的输入", owner.id);
+  assert.equal(staleTab.status, 409);
+  assert.equal((await staleTab.json()).code, "ACCOUNT_CHANGED");
+
+  for (const invalidName of ["  ", "字".repeat(51), "名称\n第二行"]) {
+    const invalid = await update(owner, invalidName);
+    assert.equal(invalid.status, 400);
+    assert.equal((await invalid.json()).code, "INVALID_DISPLAY_NAME");
+  }
+
+  const credentialsUpdate = await authRoute.POST(
+    request(owner, path, { email: "replacement@example.test" }),
+  );
+  assert.equal(credentialsUpdate.status, 400);
+
+  const saved = await update(owner, "  新的展示名称  ");
+  assert.equal(saved.status, 200);
+  const current = await snapshot(owner);
+  assert.deepEqual(current.user, {
+    id: owner.id,
+    name: "新的展示名称",
+    email: "profile-owner@example.test",
+  });
+  assert.equal((await snapshot(other)).user.name, "profile-other");
+});
+
 let alice: UserContext;
 let bob: UserContext;
 let deckId: string;

@@ -19,6 +19,7 @@ import {
   SlidersHorizontal,
   Sun,
   Upload,
+  UserRound,
   X,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -37,6 +38,7 @@ import {
 import { userInitials } from "@/lib/user-display";
 import type { Workspace } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { AccountProfileForm } from "./account-profile-form";
 import { AiConnectionForm } from "./ai-connection-form";
 import type { Mutate } from "./dialogs";
 import { Button } from "./ui/button";
@@ -44,6 +46,7 @@ import { useDiscretePresence } from "./use-discrete-presence";
 import "./settings-card.css";
 
 export type SettingsTab =
+  | "account"
   | "study"
   | "appearance"
   | "ai"
@@ -56,6 +59,12 @@ const NAV_ITEMS: {
   title: string;
   subtitle: string;
 }[] = [
+  {
+    id: "account",
+    label: "个人资料",
+    title: "个人资料",
+    subtitle: "昵称会显示在账号菜单和发布的资料上。",
+  },
   {
     id: "study",
     label: "学习偏好",
@@ -228,6 +237,7 @@ export function SettingsCard({
   tab,
   onTabChange,
   onClose,
+  account,
   data,
   mutate,
   onRefreshWorkspace,
@@ -237,6 +247,7 @@ export function SettingsCard({
   tab: SettingsTab;
   onTabChange: (tab: SettingsTab) => void;
   onClose: () => void;
+  account: Workspace["user"];
   data: Workspace;
   mutate: Mutate;
   onRefreshWorkspace?: () => Promise<unknown>;
@@ -600,6 +611,8 @@ export function SettingsCard({
 
   const renderNavIcon = (id: SettingsTab) => {
     switch (id) {
+      case "account":
+        return <UserRound size={15} />;
       case "study":
         return <SlidersHorizontal size={15} />;
       case "appearance":
@@ -737,12 +750,12 @@ export function SettingsCard({
           <div className="settings-sidebar-footer">
             <div className="settings-account-mini">
               <span className="settings-account-avatar" aria-hidden="true">
-                {userInitials(data.user.name)}
+                {userInitials(account.name)}
               </span>
               <div className="settings-account-meta">
-                <strong title={data.user.name}>{data.user.name}</strong>
-                {data.user.email && (
-                  <small title={data.user.email}>{data.user.email}</small>
+                <strong title={account.name}>{account.name}</strong>
+                {account.email && (
+                  <small title={account.email}>{account.email}</small>
                 )}
               </div>
             </div>
@@ -774,6 +787,9 @@ export function SettingsCard({
           </header>
 
           <div ref={bodyRef} className="settings-main-body" role="tabpanel">
+            {tab === "account" && (
+              <AccountProfileForm account={account} open={open} />
+            )}
             {tab === "study" && (
               <>
                 <section className="settings-section-group">
