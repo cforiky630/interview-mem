@@ -4,8 +4,14 @@ import { toast } from "sonner";
 import { api, RequestError, type WorkspaceMutate } from "@/lib/client";
 import { recomputeConceptFolderState } from "@/lib/concepts";
 import { ROOT_FOLDER_LABEL, buildFolderIndex } from "@/lib/folders";
-import { hasQuestionAnswer, isQuestionDue } from "@/lib/review-queue";
+import {
+  detailCoversWorkspaceState,
+  keepLoadedDetail,
+  type QuestionDetail,
+} from "@/lib/question-detail";
+import { hasQuestionAnswer } from "@/lib/review-queue";
 import { extractSubscribeParam, parseRouteFromSearch } from "@/lib/navigation";
+import { applyWorkspaceChanges, recomputeDeckCounts } from "@/lib/workspace-state";
 import {
   viewportFromRoute,
   viewportQuery,
@@ -18,7 +24,6 @@ import type {
   DeckView,
   FolderPlacement,
   QuestionAnnotation,
-  QuestionDetailVersions,
   QuestionView,
   StoredCard,
   Workspace,
@@ -41,68 +46,6 @@ function computeStreakFromActivity(
     cursor.setUTCDate(cursor.getUTCDate() - 1);
   }
   return streak;
-}
-
-function recomputeDeckCounts(
-  decks: DeckView[],
-  questions: QuestionView[],
-  now: number,
-): { decks: DeckView[]; total: number; due: number; newCount: number } {
-  const grouped = new Map<string, QuestionView[]>();
-  let total = 0;
-  let due = 0;
-  let newCount = 0;
-  for (const q of questions) {
-    if (q.archived) continue;
-    total += 1;
-    const answered = hasQuestionAnswer(q);
-    if (answered) {
-      if (isQuestionDue(q, now)) due += 1;
-      else if (!q.fsrs) newCount += 1;
-    }
-    if (q.deckId) {
-      const list = grouped.get(q.deckId);
-      if (list) list.push(q);
-      else grouped.set(q.deckId, [q]);
-    }
-  }
-  const folderIndex = buildFolderIndex(decks);
-  const nextDecks = decks.map((deck) => {
-    if (deck.isOwner) {
-      const subtreeIds = folderIndex.subtreeOwnedIds(deck.id);
-      const directActive = grouped.get(deck.id) ?? [];
-      let count = 0;
-      let folderDue = 0;
-      let folderNew = 0;
-      for (const fid of subtreeIds) {
-        const list = grouped.get(fid);
-        if (!list) continue;
-        for (const q of list) {
-          count += 1;
-          if (!hasQuestionAnswer(q)) continue;
-          if (isQuestionDue(q, now)) folderDue += 1;
-          else if (!q.fsrs) folderNew += 1;
-        }
-      }
-      return {
-        ...deck,
-        directCount: directActive.length,
-        count,
-        due: folderDue,
-        newCount: folderNew,
-      };
-    }
-    const active = grouped.get(deck.id) ?? [];
-    const eligible = active.filter(hasQuestionAnswer);
-    return {
-      ...deck,
-      directCount: active.filter((question) => !question.groupId).length,
-      count: active.length,
-      due: eligible.filter((q) => isQuestionDue(q, now)).length,
-      newCount: eligible.filter((q) => !q.fsrs).length,
-    };
-  });
-  return { decks: nextDecks, total, due, newCount };
 }
 
 function refreshQuestionPaths(
@@ -1207,33 +1150,6 @@ export async function loadWorkspaceBootstrap(
   }
 }
 
-type QuestionDetail = Pick<
-  QuestionView,
-  | "id"
-  | "title"
-  | "answer"
-  | "tags"
-  | "revision"
-  | "majorRevision"
-  | "archived"
-  | "needsEditing"
-  | "validation"
-  | "note"
-  | "noteVersion"
-  | "annotations"
-  | "annotationsVersion"
-  | "favorite"
-  | "fsrs"
-  | "studyVersion"
-  | "reviewedRevision"
-  | "releaseVersion"
->;
-
-function detailVersions(question: QuestionView): QuestionDetailVersions {
-  const { revision, noteVersion, annotationsVersion } = question;
-  return { revision, noteVersion, annotationsVersion };
-}
-
 function questionLoadKey(sessionId: string, q: QuestionView): string {
   const target = q.detailTarget ?? q;
   return [
@@ -1246,189 +1162,6 @@ function questionLoadKey(sessionId: string, q: QuestionView): string {
     target.annotationsVersion,
     q.studyVersion,
   ].join(":");
-}
-
-export function detailCoversWorkspaceState(
-  latest: QuestionView,
-  detail: QuestionDetail,
-): boolean {
-  const target = latest.detailTarget ?? latest;
-  return (
-    detail.revision >= target.revision &&
-    detail.noteVersion >= target.noteVersion &&
-    detail.annotationsVersion >= target.annotationsVersion &&
-    detail.studyVersion >= latest.studyVersion &&
-    (detail.releaseVersion === undefined ||
-      detail.releaseVersion === latest.releaseVersion)
-  );
-}
-
-function keepLoadedDetail(
-  previous: QuestionView | undefined,
-  next: QuestionView,
-  justCreated = false,
-): QuestionView {
-  if (
-    !previous ||
-    previous.detailLoaded === false ||
-    next.detailLoaded !== false
-  )
-    return next;
-  // The creation response supplies the body and revision without a duplicate key.
-  const stale =
-    previous.detailStale ||
-    previous.revision !== next.revision ||
-    (previous.duplicateKey !== next.duplicateKey &&
-      !(justCreated && previous.duplicateKey === undefined)) ||
-    previous.releaseVersion !== next.releaseVersion ||
-    previous.noteVersion !== next.noteVersion ||
-    previous.annotationsVersion !== next.annotationsVersion;
-  return {
-    ...next,
-    detailLoaded: true,
-    detailStale: Boolean(stale),
-    answer: previous.answer,
-    note: previous.note,
-    annotations: previous.annotations,
-    validation: previous.validation,
-    ...(stale
-      ? { ...detailVersions(previous), detailTarget: detailVersions(next) }
-      : {}),
-    fsrs:
-      previous.studyVersion === next.studyVersion ? previous.fsrs : next.fsrs,
-  };
-}
-
-export function applyWorkspaceChanges(
-  current: Workspace,
-  response: WorkspaceSyncResponse,
-  createdQuestionId?: string,
-): Workspace {
-  if ("workspace" in response) {
-    const byId = new Map(
-      current.questions.map((question) => [question.id, question]),
-    );
-    const questions = response.workspace.questions.map((question) =>
-      keepLoadedDetail(
-        byId.get(question.id),
-        question,
-        question.id === createdQuestionId,
-      ),
-    );
-    const preview = response.workspace.preview;
-    const created = createdQuestionId ? byId.get(createdQuestionId) : undefined;
-    // A projected workspace can omit the newly saved question while its reader is open.
-    if (
-      created &&
-      preview &&
-      !(preview.kind === "question" && preview.questionId === created.id) &&
-      !questions.some((question) => question.id === created.id)
-    ) {
-      questions.push(created);
-    }
-    return { ...response.workspace, questions };
-  }
-
-  const updates = new Map(
-    response.questions?.map((question) => [question.id, question]),
-  );
-  const cards = new Map(response.cards?.map((card) => [card.id, card]));
-  const removed = new Set(response.removed);
-  if (
-    !updates.size &&
-    !cards.size &&
-    !removed.size &&
-    !response.overview &&
-    !response.concepts
-  )
-    return current;
-  let refreshCounts =
-    updates.size > 0 || removed.size > 0 || Boolean(response.overview);
-  let changed = refreshCounts || Boolean(response.concepts);
-  const nextQuestions: QuestionView[] = [];
-  for (const previous of current.questions) {
-    if (removed.has(previous.id)) continue;
-    const update = updates.get(previous.id);
-    const card = cards.get(previous.id);
-    let next = update
-      ? keepLoadedDetail(previous, update, previous.id === createdQuestionId)
-      : previous;
-    updates.delete(previous.id);
-    const target = next.detailTarget ?? next;
-    if (
-      card &&
-      (next.favorite !== card.favorite ||
-        target.noteVersion !== card.noteVersion ||
-        target.annotationsVersion !== card.annotationsVersion ||
-        next.studyVersion !== card.studyVersion)
-    ) {
-      const detailChanged =
-        target.noteVersion !== card.noteVersion ||
-        target.annotationsVersion !== card.annotationsVersion;
-      const reviewChanged = next.studyVersion !== card.studyVersion;
-      if (reviewChanged) refreshCounts = true;
-      next = {
-        ...next,
-        ...card,
-        noteLength: card.noteLength ?? 0,
-        annotationCount: card.annotationCount ?? 0,
-        fsrs: reviewChanged ? card.fsrs : next.fsrs,
-        ...(next.detailLoaded !== false && (next.detailStale || detailChanged)
-          ? {
-              ...detailVersions(next),
-              detailStale: true,
-              detailTarget: {
-                revision: target.revision,
-                noteVersion: card.noteVersion,
-                annotationsVersion: card.annotationsVersion,
-              },
-            }
-          : {}),
-      };
-      changed = true;
-    }
-    nextQuestions.push(next);
-  }
-  nextQuestions.push(...updates.values());
-  if (!changed) return current;
-  if (response.questions?.length)
-    nextQuestions.sort(
-      (a, b) =>
-        Date.parse(a.createdAt) - Date.parse(b.createdAt) ||
-        a.id.localeCompare(b.id),
-    );
-
-  let next: Workspace = {
-    ...current,
-    ...response.concepts,
-    questions: nextQuestions,
-  };
-  if (response.overview) {
-    const titles = new Map(
-      nextQuestions.map((question) => [question.id, question.title]),
-    );
-    next = {
-      ...next,
-      activity: response.overview.activity,
-      stats: { ...next.stats, ...response.overview.stats },
-      recentReviews: response.overview.recentReviews.map((review) =>
-        review.title === "已归档题目" && titles.has(review.questionId)
-          ? { ...review, title: titles.get(review.questionId)! }
-          : review,
-      ),
-    };
-  }
-  if (!refreshCounts || next.preview) return next;
-  const { decks, due, newCount, total } = recomputeDeckCounts(
-    next.decks,
-    nextQuestions,
-    Date.now(),
-  );
-  return {
-    ...next,
-    decks,
-    stats: { ...next.stats, due, new: newCount, total },
-  };
 }
 
 type CreatedQuestionSync = { id: string; onError: () => void };

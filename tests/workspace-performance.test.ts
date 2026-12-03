@@ -5,11 +5,11 @@ import { eq, inArray, sql } from "drizzle-orm";
 import type { Workspace, WorkspaceSyncResponse } from "../src/lib/types";
 import { formatThreadLabel } from "../src/lib/ai-quote";
 import { parseRouteFromSearch } from "../src/lib/navigation";
+import { detailCoversWorkspaceState } from "../src/lib/question-detail";
+import { applyWorkspaceChanges } from "../src/lib/workspace-state";
 import {
   applyLocalWorkspacePatch,
-  applyWorkspaceChanges,
   applyWorkspaceFavorites,
-  detailCoversWorkspaceState,
 } from "../src/components/use-workspace-sync";
 
 const native = process.env.SHIYI_TEST_POSTGRES === "1";
@@ -685,7 +685,10 @@ test("compact bootstrap, single-statement writes, private details, incremental s
       "X-Workspace-Cursor": delta.cursor,
     }),
   );
-  assert.deepEqual(Object.keys(await noChange.json()), ["cursor"]);
+  const unchanged = (await noChange.json()) as WorkspaceSyncResponse;
+  assert.deepEqual(Object.keys(unchanged), ["cursor"]);
+  const afterDelta = applyWorkspaceChanges(workspace, delta);
+  assert.equal(applyWorkspaceChanges(afterDelta, unchanged), afterDelta);
   const changedOld = await legacy.GET(
     request("/api/workspace?history=summary", owner, undefined, {
       "If-None-Match": old.headers.get("etag")!,
